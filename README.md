@@ -26,7 +26,7 @@ The user folder is `$BEAMNG_USER_DIR`, default `~/.local/share/BeamNG/BeamNG.dri
 
 ## In game
 
-- Toggle the menu with F7, or from the console: `extensions.ballmgTrainer.toggle()`.
+- Toggle the menu with F6, or from the console: `extensions.ballmgTrainer.toggle()`.
 - After editing Lua, reload it with Ctrl+L.
 
 ## Tests

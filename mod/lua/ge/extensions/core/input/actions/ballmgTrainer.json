@@ -1,0 +1,3 @@
+{
+"ballmgTrainer_toggle": {"cat":"general", "order": 1, "ctx": "tlua", "onDown": "extensions.ballmgTrainer.toggle()", "title": "Toggle trainer menu", "desc": "Opens or closes the ballmg trainer menu."}
+}

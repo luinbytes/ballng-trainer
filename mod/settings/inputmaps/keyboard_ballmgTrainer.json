@@ -1,0 +1,5 @@
+{
+  "bindings": [
+    {"control":"f6", "action":"ballmgTrainer_toggle"}
+  ]
+}
