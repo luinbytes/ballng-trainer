@@ -505,9 +505,15 @@ function arc.toggle(label, ptr)
   return labelClicked and true or false
 end
 
+-- Rounds v to the precision of fmt's first conversion spec, as ImGui's RoundScalarWithFormat does.
+local function roundToFormat(fmt, v)
+  local spec = fmt:gsub('%%%%', ''):match('%%[-+ #0]*%d*%.?%d*[eEfFgG]')
+  return spec and tonumber(spec:format(v)) or v
+end
+
 -- Returns changed (value moved this frame) and released (edit finished this frame).
 -- The value is drawn right-aligned left of an unlabeled slider so the grab never covers it.
--- With an empty format ImGui neither rounds the value nor shows text; ctrl+click input still works.
+-- The empty in-frame format hides ImGui's text and rounding, so arc rounds to fmt and clamps; ctrl+click input still works.
 function arc.slider(label, ptr, min, max, fmt)
   fmt = fmt or '%.2f'
   local changed, released = false, false
@@ -520,6 +526,7 @@ function arc.slider(label, ptr, min, max, fmt)
     im.SameLine(0, gap)
     im.SetNextItemWidth(math.max(1, w - valueW - gap))
     changed = im.SliderFloat(id, ptr, min, max, '') and true or false
+    if changed then ptr[0] = math.min(max, math.max(min, roundToFormat(fmt, ptr[0]))) end
     released = im.IsItemDeactivatedAfterEdit() and true or false
   end)
   return changed, released

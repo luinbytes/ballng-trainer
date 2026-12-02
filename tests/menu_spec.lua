@@ -613,6 +613,35 @@ case('laps slider sets the lap count of a loop', function()
   eq(loadstring('return ' .. literal)().noOfLaps, 5, 'laps')
 end)
 
+case('laps slider stores whole laps: 2.6 races 3 laps', function()
+  local menu = openMenu('Drive')
+  mock.scriptLabel('Button', 'Record track', true)
+  frame(menu)
+  for _, p in ipairs({ { 0, 0 }, { 20, 0 }, { 20, 20 }, { 0, 20 }, { 5, 3 } }) do
+    game.player.pos = { x = p[1], y = p[2], z = 0 }
+    menu.onUpdate(1 / 60, 1 / 60)
+  end
+  mock.scriptLabel('Button', 'Stop recording', true)
+  frame(menu)
+  mock.scriptLabel('SliderFloat', '##Laps (loops only)', mock.setTo(2.6))
+  frame(menu)
+  mock.scriptLabel('Button', 'Race track', true)
+  frame(menu)
+  local literal = lastQueued(game.player):match('^ai%.driveUsingPath%((.-)%) extensions')
+  eq(loadstring('return ' .. literal)().noOfLaps, 3, 'laps')
+end)
+
+case('speed limit slider stores whole km/h: 0.6 applies a 1 km/h limit', function()
+  local menu = openMenu('Drive')
+  mock.scriptLabel('Button', 'Roam', true)
+  frame(menu)
+  mock.scriptLabel('SliderFloat', '##Speed limit (km/h, 0 = none)', mock.setTo(0.6))
+  mock.script('IsItemDeactivatedAfterEdit', false) -- Aggression
+  mock.script('IsItemDeactivatedAfterEdit', true)  -- Speed limit
+  frame(menu)
+  has(lastQueued(game.player), string.format("ai.setSpeedMode('limit') ai.setSpeed(%f)", 1 / 3.6))
+end)
+
 case('new Car controls: Trick points toggles scoring and Reset score clears it', function()
   local menu = openMenu('Car')
   menu.onTrick('Flip', 300, true, true)
@@ -636,7 +665,7 @@ end)
 case('new World controls: AI follow, ESP toggle, lines, and range', function()
   local menu = openMenu('World')
   local other = game.addVehicle(2)
-  other.pos = { x = 30, y = 0, z = 0 }
+  other.pos = { x = 60, y = 0, z = 0 } -- beyond the 50 m minimum range
   mock.scriptLabel('Button', 'AI: follow me', true)
   frame(menu)
   eq(other.queued[1], 'ai.setMode("follow") ai.setTargetObjectID(1)', 'follow command')
@@ -657,7 +686,7 @@ case('new World controls: AI follow, ESP toggle, lines, and range', function()
   end
   eq(next({ 'Checkbox', '##ESP: boxes and labels on other vehicles' }, mock.flip), 12, 'box edges')
   eq(next({ 'Checkbox', '##Lines' }, mock.flip), 13, 'box plus a tracer')
-  eq(next({ 'SliderFloat', '##ESP range (m)' }, mock.setTo(20)), 0, 'range applies without a release')
+  eq(next({ 'SliderFloat', '##ESP range (m)' }, mock.setTo(20)), 0, 'range applies without a release, clamped to 50 m')
   eq(next({ 'SliderFloat', '##ESP range (m)' }, mock.setTo(100)), 13, 'back in range')
   menu.toggleEsp()
   eq(next(), 0, 'toggleEsp turns it off')

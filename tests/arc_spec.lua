@@ -406,6 +406,36 @@ case('slider draws its value beside the grab, not under it', function()
   assert(firstIndex('TextUnformatted', 1, function(c) return c.args[1] == '1.00' end), 'default format %.2f')
 end)
 
+case('slider rounds the stored value to the format precision and clamps it', function()
+  local function slide(v, fmt, min, max)
+    local p = ptr(0)
+    mock.script('SliderFloat', mock.setTo(v))
+    local changed = arc.slider('R', p, min or -10, max or 10, fmt)
+    eq(changed, true, 'changed')
+    return p[0]
+  end
+  eq(slide(2.6, '%.0f'), 3, '%.0f up')
+  eq(slide(0.4, '%.0f'), 0, '%.0f down')
+  eq(slide(1.236, 'x%.2f'), 1.24, 'prefix')
+  eq(slide(1.236, '%.2fx'), 1.24, 'suffix')
+  eq(slide(1.26, 'speed %.1f km/h'), 1.3, 'prefix and suffix text')
+  eq(slide(1.26, '100%% %.1f'), 1.3, 'literal %% skipped')
+  eq(slide(1.1234567, '%f'), 1.123457, 'no precision means 6')
+  eq(slide(1.236, nil), 1.24, 'default %.2f')
+  eq(slide(4.96, '%.1f', 0, 4.95), 4.95, 'rounded above max is clamped')
+  eq(slide(-0.04, '%.1f', 0, 1), 0, 'rounded below min is clamped')
+  -- ctrl+click text entry reports the typed value as a change on the same frame, so it is rounded too
+  local p = ptr(1)
+  mock.script('SliderFloat', mock.setTo(7.77))
+  arc.slider('R', p, 0, 10, '%.0f')
+  eq(p[0], 8, 'typed value rounded')
+  -- no change leaves the value alone
+  p[0] = 1.234
+  arc.slider('R', p, 0, 10, '%.0f')
+  eq(p[0], 1.234, 'untouched without a change')
+  balanced()
+end)
+
 case('input edits the caller buffer and fills the row', function()
   local buf = ffi.new('char[16]')
   mock.script('InputText', function(id, b, size) eq(id, '##Filter') eq(size, 16) ffi.copy(b, 'etk') return true end)
