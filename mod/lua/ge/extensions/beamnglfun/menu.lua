@@ -5,10 +5,10 @@ local M = {}
 M.dependencies = {"ui_imgui", "core_jobsystem", "core_funstuff"}
 
 local im = ui_imgui
+local arc = require("ge/extensions/beamnglfun/arc")
 local max, pi, cos, sin, random = math.max, math.pi, math.cos, math.sin, math.random
 
 local WINDOW_TITLE = "beam.ng(l) fun"
-local WINDOW_SIZE = im.ImVec2(470, 540)
 local LIST_HEIGHT = 300
 local FILTER_LENGTH = 64
 
@@ -31,7 +31,7 @@ local EXPLOSION_PLANET_MASS = -3e13 -- negative mass repels, same scale as core_
 local EXPLOSION_DEPTH = 0.8        -- m below the vehicle floor
 local EXPLOSION_DURATION = 0.2     -- s of simulated time
 
--- Actions that the Keys tab can rebind, in display order.
+-- Actions that the Keys page can rebind, in display order.
 local BINDABLE_ACTIONS = {
   {action = "beamnglfun_toggleMenu", label = "Toggle menu"},
   {action = "beamnglfun_flyUp", label = "Fly up"},
@@ -58,7 +58,7 @@ local timeOfDayValue = im.FloatPtr(12)
 local filterText = im.ArrayChar(FILTER_LENGTH, "")
 local appliedFilter
 local isReplacing = im.BoolPtr(false)
-local models               -- sorted array of {key, label, search}, built on first use of the spawn tab
+local models               -- sorted array of {key, label, search}, built on first use of the spawn page
 local filteredModels = {}
 local selectedModelKey
 local selectedConfigs = {} -- sorted array of {key, label} for selectedModelKey
@@ -335,130 +335,144 @@ local function drawInfo(speed)
   if veh then
     local _, _, z = veh:getPositionXYZ()
     local mapObject = map.objects[veh:getId()]
-    im.TextUnformatted(getVehicleLabel(veh))
-    im.TextUnformatted(string.format("%.0f km/h   top %.0f km/h   0-100 %s   altitude %.0f m   damage %.0f",
+    arc.text(getVehicleLabel(veh))
+    arc.text(string.format("%.0f km/h   top %.0f km/h   0-100 %s   altitude %.0f m   damage %.0f",
       (speed or 0) * MS_TO_KMH, topSpeed * MS_TO_KMH,
       lastZeroToHundred and string.format("%.2f s", lastZeroToHundred) or "-",
       z, mapObject and mapObject.damage or 0))
   else
-    im.TextUnformatted("No vehicle")
+    arc.text("No vehicle")
   end
-  im.TextUnformatted(string.format("%d vehicles   gravity %.2f m/s2   sim speed %.2fx",
-    be:getObjectCount(), core_environment.getGravity() or 0, simTimeAuthority.get()))
+  arc.text(string.format("%d vehicles   gravity %.2f m/s2   sim speed %.2fx",
+    be:getObjectCount(), core_environment.getGravity() or 0, simTimeAuthority.get()), true)
 end
 
 -- Draws a slider that sends its value only when the user releases it.
 local function drawSlider(label, valuePtr, minValue, maxValue, format, onRelease)
-  im.SliderFloat(label, valuePtr, minValue, maxValue, format)
-  if im.IsItemDeactivatedAfterEdit() then onRelease(valuePtr[0]) end
+  local _, released = arc.slider(label, valuePtr, minValue, maxValue, format)
+  if released then onRelease(valuePtr[0]) end
 end
 
 local function drawCarCheckbox(label, key)
-  if im.Checkbox(label, carFlags[key]) then updateCarState(key, carFlags[key][0]) end
+  if arc.toggle(label, carFlags[key]) then updateCarState(key, carFlags[key][0]) end
 end
 
-local function drawCarTab()
-  if im.Button("Repair") then repairPlayer() end
-  im.SameLine()
-  if im.Button("Drop at camera") then commands.dropPlayerAtCamera(0) end
+local function drawCarPage()
+  arc.card("Actions", function()
+    if arc.button("Repair") then repairPlayer() end
+    arc.sameLine()
+    if arc.button("Drop at camera") then commands.dropPlayerAtCamera(0) end
+  end)
 
-  drawCarCheckbox("Invincible", "invincible")
-  im.SameLine()
-  drawCarCheckbox("Ghost (no collisions)", "ghost")
-  im.SameLine()
-  drawCarCheckbox("Infinite fuel", "infiniteFuel")
-  drawCarCheckbox("Fly", "fly")
-  if carFlags.fly[0] then
-    im.TextUnformatted("Throttle/brake: forward/back, steer: turn, fly up/down keys: climb/descend")
+  arc.card("Modifiers", function()
+    drawCarCheckbox("Invincible", "invincible")
+    drawCarCheckbox("Ghost (no collisions)", "ghost")
+    drawCarCheckbox("Infinite fuel", "infiniteFuel")
+    drawCarCheckbox("Fly", "fly")
+    if carFlags.fly[0] then
+      arc.text("Throttle/brake: forward/back, steer: turn, fly up/down keys: climb/descend", true)
+    end
+    drawSlider("Fly speed (m/s)", flySpeedValue, FLY_SPEED_MIN, FLY_SPEED_MAX, "%.0f", function(speed) updateCarState("flySpeed", speed) end)
+    drawSlider("Power", powerValue, POWER_MIN, POWER_MAX, "x%.2f", function(scale) updateCarState("power", scale) end)
+    drawSlider("Grip", gripValue, GRIP_MIN, GRIP_MAX, "x%.2f", function(scale) updateCarState("grip", scale) end)
+    if arc.button("Stock power and grip") then
+      powerValue[0], gripValue[0] = 1, 1
+      carState.power, carState.grip = 1, 1
+      local veh = getPlayerVehicle(0)
+      if veh then pushCarState(veh, carState) end
+    end
+  end)
+
+  arc.card("Fun stuff", function()
+    if arc.button("Boost") then core_funstuff.boost() end
+    arc.sameLine()
+    if arc.button("Launch") then core_funstuff.flingUpward() end
+    arc.sameLine()
+    if arc.button("Force field") then core_funstuff.toggleForceField() end
+    if arc.button("Ignite") then core_funstuff.igniteVehicle() end
+    arc.sameLine()
+    if arc.button("Extinguish") then core_funstuff.extinguishVehicle() end
+    arc.sameLine()
+    if arc.button("Explode me") then core_funstuff.explodeVehicle() end
+  end)
+end
+
+local function drawWorldPage()
+  arc.card("Other vehicles", function()
+    if arc.button("Teleport all to me") then teleportOthersToPlayer() end
+    arc.sameLine()
+    if arc.button("Explode") then explodeOthers() end
+    arc.sameLine()
+    if arc.button("Fling") then flingOthers() end
+    arc.sameLine()
+    if arc.button("Delete") then core_vehicles.removeAllExceptCurrent() end
+    if arc.button("AI: chase me") then setOthersAiMode("chase") end
+    arc.sameLine()
+    if arc.button("AI: flee") then setOthersAiMode("flee") end
+    arc.sameLine()
+    if arc.button("AI: stop") then setOthersAiMode("disabled") end
+  end)
+
+  arc.card("Gravity", function()
+    drawSlider("Gravity (m/s2)", gravityValue, GRAVITY_MIN, GRAVITY_MAX, "%.2f", setGravity)
+    if arc.button("Earth") then setGravity(EARTH_GRAVITY) end
+    arc.sameLine()
+    if arc.button("Moon") then setGravity(MOON_GRAVITY) end
+    arc.sameLine()
+    if arc.button("Zero") then setGravity(0) end
+  end)
+
+  arc.card("Simulation", function()
+    drawSlider("Sim speed", simSpeedValue, SIM_SPEED_MIN, SIM_SPEED_MAX, "%.2fx", setSimSpeed)
+    if arc.button("Real time") then setSimSpeed(1) end
+  end)
+
+  arc.card("Time of day", function()
+    drawSlider("Time of day (h)", timeOfDayValue, 0, 24, "%.1f", setTimeOfDayHours)
+    if arc.button("Noon") then setTimeOfDayHours(12) end
+    arc.sameLine()
+    if arc.button("Midnight") then setTimeOfDayHours(0) end
+  end)
+end
+
+local function drawModelList()
+  for _, model in ipairs(filteredModels) do
+    if arc.selectable(model.label .. "##" .. model.key, model.key == selectedModelKey) then
+      selectModel(model.key)
+    end
   end
-  drawSlider("Fly speed (m/s)", flySpeedValue, FLY_SPEED_MIN, FLY_SPEED_MAX, "%.0f", function(speed) updateCarState("flySpeed", speed) end)
-  drawSlider("Power", powerValue, POWER_MIN, POWER_MAX, "x%.2f", function(scale) updateCarState("power", scale) end)
-  drawSlider("Grip", gripValue, GRIP_MIN, GRIP_MAX, "x%.2f", function(scale) updateCarState("grip", scale) end)
-  if im.Button("Stock power and grip") then
-    powerValue[0], gripValue[0] = 1, 1
-    carState.power, carState.grip = 1, 1
-    local veh = getPlayerVehicle(0)
-    if veh then pushCarState(veh, carState) end
+end
+
+local function drawConfigList()
+  if not selectedModelKey then
+    arc.text("Pick a model, then click a config to spawn it.", true)
   end
-
-  im.Separator()
-  if im.Button("Boost") then core_funstuff.boost() end
-  im.SameLine()
-  if im.Button("Launch") then core_funstuff.flingUpward() end
-  im.SameLine()
-  if im.Button("Force field") then core_funstuff.toggleForceField() end
-  if im.Button("Ignite") then core_funstuff.igniteVehicle() end
-  im.SameLine()
-  if im.Button("Extinguish") then core_funstuff.extinguishVehicle() end
-  im.SameLine()
-  if im.Button("Explode me") then core_funstuff.explodeVehicle() end
+  for _, config in ipairs(selectedConfigs) do
+    if arc.selectable(config.label .. "##" .. config.key, false) then
+      spawnConfig(selectedModelKey, config.key)
+    end
+  end
 end
 
-local function drawWorldTab()
-  im.TextUnformatted("Other vehicles")
-  if im.Button("Teleport all to me") then teleportOthersToPlayer() end
-  im.SameLine()
-  if im.Button("Explode") then explodeOthers() end
-  im.SameLine()
-  if im.Button("Fling") then flingOthers() end
-  im.SameLine()
-  if im.Button("Delete") then core_vehicles.removeAllExceptCurrent() end
-  if im.Button("AI: chase me") then setOthersAiMode("chase") end
-  im.SameLine()
-  if im.Button("AI: flee") then setOthersAiMode("flee") end
-  im.SameLine()
-  if im.Button("AI: stop") then setOthersAiMode("disabled") end
-
-  im.Separator()
-  drawSlider("Gravity (m/s2)", gravityValue, GRAVITY_MIN, GRAVITY_MAX, "%.2f", setGravity)
-  if im.Button("Earth") then setGravity(EARTH_GRAVITY) end
-  im.SameLine()
-  if im.Button("Moon") then setGravity(MOON_GRAVITY) end
-  im.SameLine()
-  if im.Button("Zero") then setGravity(0) end
-
-  drawSlider("Sim speed", simSpeedValue, SIM_SPEED_MIN, SIM_SPEED_MAX, "%.2fx", setSimSpeed)
-  if im.Button("Real time") then setSimSpeed(1) end
-
-  drawSlider("Time of day (h)", timeOfDayValue, 0, 24, "%.1f", setTimeOfDayHours)
-  if im.Button("Noon") then setTimeOfDayHours(12) end
-  im.SameLine()
-  if im.Button("Midnight") then setTimeOfDayHours(0) end
-end
-
-local function drawSpawnTab()
+local function drawSpawnPage()
   if not models then buildModelList() end
-  im.InputText("Filter", filterText, FILTER_LENGTH)
-  local filter = ffi.string(filterText)
-  if filter ~= appliedFilter then applyFilter(filter) end
-  im.Checkbox("Replace current vehicle", isReplacing)
-  im.SameLine()
-  if im.Button("Random") then spawnRandom() end
+  arc.card("Filter", function()
+    arc.input("Filter", filterText, FILTER_LENGTH)
+    local filter = ffi.string(filterText)
+    if filter ~= appliedFilter then applyFilter(filter) end
+    arc.toggle("Replace current vehicle", isReplacing)
+    if arc.button("Random") then spawnRandom() end
+  end)
 
-  local halfWidth = im.GetContentRegionAvail().x * 0.5 - 4
-  if im.BeginChild1("models", im.ImVec2(halfWidth, LIST_HEIGHT), true) then
-    for _, model in ipairs(filteredModels) do
-      if im.Selectable1(model.label .. "##" .. model.key, model.key == selectedModelKey) then
-        selectModel(model.key)
-      end
-    end
-  end
-  im.EndChild()
-  im.SameLine()
-  if im.BeginChild1("configs", im.ImVec2(0, LIST_HEIGHT), true) then
-    if not selectedModelKey then
-      im.TextUnformatted("Pick a model, then click a config to spawn it.")
-    end
-    for _, config in ipairs(selectedConfigs) do
-      if im.Selectable1(config.label .. "##" .. config.key, false) then
-        spawnConfig(selectedModelKey, config.key)
-      end
-    end
-  end
-  im.EndChild()
+  arc.card("Vehicles", function()
+    local halfWidth = arc.availWidth() * 0.5 - 4
+    arc.list("models", halfWidth, LIST_HEIGHT, drawModelList)
+    arc.sameLine()
+    arc.list("configs", nil, LIST_HEIGHT, drawConfigList)
+  end)
 end
 
-local function drawKeysTab()
+local function drawKeysPage()
   if capturingAction then
     local control = readPressedControl()
     if control == "escape" then
@@ -473,19 +487,42 @@ local function drawKeysTab()
     end
   end
 
-  local controls = getKeyboardControls()
-  for _, entry in ipairs(BINDABLE_ACTIONS) do
-    local isCapturing = capturingAction == entry.action
-    if im.Button((isCapturing and "Press a key..." or "Change") .. "##" .. entry.action) then
-      capturingAction = isCapturing and nil or entry.action
-      keyStatus = ""
+  arc.card("Bindings", function()
+    local controls = getKeyboardControls()
+    for _, entry in ipairs(BINDABLE_ACTIONS) do
+      local isCapturing = capturingAction == entry.action
+      if arc.button((isCapturing and "Press a key..." or "Change") .. "##" .. entry.action) then
+        capturingAction = isCapturing and nil or entry.action
+        keyStatus = ""
+      end
+      arc.sameLine()
+      arc.text(entry.label .. ": " .. (controls[entry.action] or "unbound"))
     end
-    im.SameLine()
-    im.TextUnformatted(entry.label .. ": " .. (controls[entry.action] or "unbound"))
+    arc.text(keyStatus)
+    arc.text("Escape cancels. The pressed key also triggers its current game action.", true)
+    arc.text("Other devices: Options > Controls > Bindings, entries named \"beam.ng(l) fun: ...\".", true)
+  end)
+end
+
+local PAGES = {
+  {id = "car", label = "Car", draw = drawCarPage},
+  {id = "world", label = "World", draw = drawWorldPage},
+  {id = "spawn", label = "Spawn", draw = drawSpawnPage},
+  {id = "keys", label = "Keys", draw = drawKeysPage},
+}
+local currentPage = PAGES[1].id
+
+local function drawMenu(speed)
+  local visible
+  currentPage, visible = arc.sidebar(PAGES, currentPage)
+  if not visible then return end
+  for _, page in ipairs(PAGES) do
+    if page.id == currentPage then
+      arc.header(page.label)
+      arc.card("Live", drawInfo, speed)
+      page.draw()
+    end
   end
-  im.TextUnformatted(keyStatus)
-  im.TextUnformatted("Escape cancels. The pressed key also triggers its current game action.")
-  im.TextUnformatted("Other devices: Options > Controls > Bindings, entries named \"beam.ng(l) fun: ...\".")
 end
 
 -- A draw error closes the menu so it is logged once instead of every frame.
@@ -497,30 +534,11 @@ local function drawGuarded(drawFn, ...)
   end
 end
 
--- shortcut: the guard sits inside each tab item, so an error inside a list child of the Spawn tab
--- still leaves that child open for one frame; wrap the child bodies too if that ever happens.
-local function drawTab(label, drawFn)
-  if im.BeginTabItem(label) then
-    drawGuarded(drawFn)
-    im.EndTabItem()
-  end
-end
-
 local function onUpdate(_, dtSim)
   local speed = updatePerformance(dtSim)
   if not isWindowOpen[0] then return end
-  im.SetNextWindowSize(WINDOW_SIZE, im.Cond_FirstUseEver)
-  if im.Begin(WINDOW_TITLE, isWindowOpen) then
-    drawGuarded(drawInfo, speed)
-    if im.BeginTabBar("tabs") then
-      drawTab("Car", drawCarTab)
-      drawTab("World", drawWorldTab)
-      drawTab("Spawn", drawSpawnTab)
-      drawTab("Keys", drawKeysTab)
-      im.EndTabBar()
-    end
-  end
-  im.End()
+  -- arc.window closes every scope a failed draw left open before the error reaches drawGuarded.
+  drawGuarded(arc.window, WINDOW_TITLE, isWindowOpen, drawMenu, speed)
 end
 
 local function toggle()

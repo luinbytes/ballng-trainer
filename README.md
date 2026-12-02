@@ -1,19 +1,19 @@
 # ballng-trainer
 
-beam.ng(l) fun: an in-game mod menu for BeamNG.drive 0.40 (single player). It is a game engine Lua extension that draws a plain Dear ImGui window, plus a vehicle Lua extension for the per-car modifiers.
+beam.ng(l) fun: an in-game mod menu for BeamNG.drive 0.40 (single player). It is a game engine Lua extension that draws an Arc-styled Dear ImGui window (compact rose dark theme) with sidebar pages, plus a vehicle Lua extension for the per-car modifiers.
 
 ## Keys
 
 - Shift+F1: show or hide the menu.
 - Page Up / Page Down: climb and descend while fly mode is on.
 
-Rebind them in the menu's Keys tab (click Change, press the new key, Escape cancels) or under Options > Controls > Bindings, where they are listed as "beam.ng(l) fun: ...".
+Rebind them on the menu's Keys page (click Change, press the new key, Escape cancels) or under Options > Controls > Bindings, where they are listed as "beam.ng(l) fun: ...".
 
 ## Features
 
-The top of the window shows the current vehicle, speed, top speed, 0-100 km/h time, altitude, damage, vehicle count, gravity, and sim speed.
+The Live card at the top of every page shows the current vehicle, speed, top speed, 0-100 km/h time, altitude, damage, vehicle count, gravity, and sim speed.
 
-Car tab:
+Car page:
 
 - Repair in place, and drop the car at the camera.
 - Invincible: beams never break or deform. Only beams are affected; engine thermals and wear still run.
@@ -25,12 +25,12 @@ Car tab:
 
 The car modifiers follow the player: they are re-applied after a reset or reload, and the previous car goes back to stock when you switch.
 
-World tab:
+World page:
 
 - Other vehicles: teleport all of them around you, explode, fling, delete, and set their AI to chase you, flee, or stop.
 - Gravity, simulation speed, and time of day.
 
-Spawn tab: filter the model list, pick a model, click a config to spawn it. "Replace current vehicle" swaps your car instead, and Random spawns a random config from the filtered list.
+Spawn page: filter the model list, pick a model, click a config to spawn it. "Replace current vehicle" swaps your car instead, and Random spawns a random config from the filtered list.
 
 ## Install
 
@@ -52,6 +52,7 @@ The game reads unpacked mods at startup. To add the mod to a running game, build
 ```
 mod/                                            mod root (what gets installed or zipped)
   lua/ge/extensions/beamnglfun/menu.lua         menu window, world and spawn tools (extension beamnglfun_menu)
+  lua/ge/extensions/beamnglfun/arc.lua          Arc-styled widget layer the menu draws with
   lua/vehicle/extensions/beamnglfun/car.lua     per-car modifiers and flight (vehicle extension beamnglfun_car)
   lua/ge/extensions/core/input/actions/beamnglfun.json
   settings/inputmaps/keyboard_beamnglfun.json   default keys
@@ -66,4 +67,4 @@ tests/run.sh                                    runs tests/*_spec.lua (luajit) a
 tests/run.sh
 ```
 
-The Lua specs run the menu and the vehicle extension under plain LuaJIT against a strict ImGui mock (an unknown ImGui call fails the test) and a small fake of the game globals.
+The Lua specs run the menu, the Arc widget layer, and the vehicle extension under plain LuaJIT against a strict ImGui mock (an unknown ImGui call fails the test) and a small fake of the game globals.
