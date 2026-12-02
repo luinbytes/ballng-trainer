@@ -1,0 +1,140 @@
+-- Recording mock of BeamNG's `ui_imgui` for running arc.lua under plain luajit.
+--
+--   local mock = require('tests.mock_imgui')   -- needs package.path to include './?.lua'
+--   mock.install()          -- sets _G.ui_imgui (and _G.bit if missing)
+--   mock.reset()            -- clears counts, calls and scripted results
+--   mock.counts             -- { [fnName] = n }; every call increments counts[fnName].
+--                           -- PushStyleColor/PushStyleVar count calls; PopStyleColor/PopStyleVar
+--                           -- add their `count` argument (default 1), so
+--                           -- counts.PushStyleColor == counts.PopStyleColor means balanced.
+--   mock.calls              -- ordered list of { name = fnName, args = {...} }
+--   mock.script(fnName, result)
+--       Queue the return value for the NEXT call of fnName (FIFO, one value per call).
+--       `result` is a plain value, or a function(...) -> value that receives the call's
+--       arguments and may mutate imgui pointers (ptr[0] = ...). Unscripted calls fall back to
+--       the default in `defaults` below (false for widgets, true for Begin/BeginChild1).
+--   mock.flip(label, ptr)   -- ready-made script function: flips ptr[0], returns true (changed)
+--   mock.setTo(v)           -- ready-made script function: sets ptr[0] = v, returns true
+--   mock.balanced()         -- true when every Begin/End-style pair and push/pop pair matches
+--
+-- Any ui_imgui member that is not defined here raises an error, so a typo'd or nonexistent
+-- API name in arc.lua fails the test instead of silently returning nil.
+
+local mock = { counts = {}, calls = {}, queue = {} }
+
+local function vec2(x, y) return { x = x or 0, y = y or 0 } end
+local function vec4(x, y, z, w) return { x = x, y = y, z = z, w = w } end
+
+-- Return values when nothing is scripted. Value or function(...).
+local defaults = {
+  Begin = true, BeginChild1 = true, BeginCombo = false,
+  GetCursorScreenPos = function() return vec2(0, 0) end,
+  GetItemRectMax = function() return vec2(100, 50) end,
+  GetContentRegionAvail = function() return vec2(400, 300) end,
+  CalcTextSize = function(s) return vec2(#s * 7, 14) end,
+  GetCursorPosX = 0, GetCursorPosY = 0, GetFrameHeight = 22, GetTextLineHeight = 14,
+  GetWindowDrawList = function() return {} end,
+  GetColorU322 = 0xff000000,
+  ImVec2 = function(x, y) return vec2(x, y) end,
+  ImVec4 = function(x, y, z, w) return vec4(x, y, z, w) end,
+  BoolPtr = function(v) return { [0] = v } end,
+  FloatPtr = function(v) return { [0] = v } end,
+}
+
+-- Functions that exist in the mock. Value in the table = default result (see above), or false.
+local functions = {
+  'Begin', 'End', 'BeginChild1', 'EndChild', 'BeginGroup', 'EndGroup', 'BeginCombo', 'EndCombo',
+  'PushStyleColor2', 'PopStyleColor', 'PushStyleVar1', 'PushStyleVar2', 'PopStyleVar',
+  'PushID1', 'PopID', 'SetNextWindowSize', 'SetNextItemWidth', 'SameLine', 'Spacing', 'Dummy',
+  'Separator', 'Indent', 'Unindent', 'AlignTextToFramePadding', 'Text', 'TextColored',
+  'Checkbox', 'SliderFloat', 'Selectable1', 'Button',
+  'GetCursorPosX', 'GetCursorPosY', 'SetCursorPosY', 'GetCursorScreenPos', 'GetItemRectMax',
+  'GetContentRegionAvail', 'CalcTextSize', 'GetFrameHeight', 'GetTextLineHeight',
+  'GetWindowDrawList', 'GetColorU322',
+  'ImDrawList_ChannelsSplit', 'ImDrawList_ChannelsSetCurrent', 'ImDrawList_ChannelsMerge',
+  'ImDrawList_AddRectFilled', 'ImDrawList_AddRect',
+  'ImVec2', 'ImVec4', 'BoolPtr', 'FloatPtr',
+}
+
+-- Enum constants arc.lua may read (any distinct number is fine).
+local enums = {
+  'Col_Text', 'Col_TextDisabled', 'Col_WindowBg', 'Col_ChildBg', 'Col_PopupBg', 'Col_Border',
+  'Col_FrameBg', 'Col_FrameBgHovered', 'Col_FrameBgActive', 'Col_TitleBg', 'Col_TitleBgActive',
+  'Col_TitleBgCollapsed', 'Col_Button', 'Col_ButtonHovered', 'Col_ButtonActive', 'Col_Header',
+  'Col_HeaderHovered', 'Col_HeaderActive', 'Col_CheckMark', 'Col_SliderGrab',
+  'Col_SliderGrabActive', 'Col_Separator', 'Col_ScrollbarBg', 'Col_ScrollbarGrab',
+  'Col_ScrollbarGrabHovered', 'Col_ScrollbarGrabActive',
+  'StyleVar_WindowRounding', 'StyleVar_ChildRounding', 'StyleVar_PopupRounding',
+  'StyleVar_FrameRounding', 'StyleVar_GrabRounding', 'StyleVar_ScrollbarRounding',
+  'StyleVar_WindowBorderSize', 'StyleVar_ChildBorderSize', 'StyleVar_FrameBorderSize',
+  'StyleVar_WindowPadding', 'StyleVar_FramePadding', 'StyleVar_ItemSpacing',
+  'WindowFlags_NoCollapse', 'WindowFlags_NoScrollbar', 'WindowFlags_NoScrollWithMouse',
+  'Cond_FirstUseEver',
+}
+
+local pairsOf = { { 'Begin', 'End' }, { 'BeginChild1', 'EndChild' }, { 'BeginGroup', 'EndGroup' },
+  { 'PushStyleColor2', 'PopStyleColor' }, { 'PushID1', 'PopID' },
+  { 'ImDrawList_ChannelsSplit', 'ImDrawList_ChannelsMerge' } }
+
+local api = {}
+
+local function make(name)
+  return function(...)
+    local args = { ... }
+    mock.counts[name] = (mock.counts[name] or 0) + 1
+    mock.calls[#mock.calls + 1] = { name = name, args = args }
+    if name == 'PopStyleColor' or name == 'PopStyleVar' then
+      -- Count popped items, not calls: PopStyleColor(n) pops n.
+      mock.counts[name] = mock.counts[name] - 1 + (args[1] or 1)
+    end
+    local q = mock.queue[name]
+    local r
+    if q and #q > 0 then r = table.remove(q, 1) else r = defaults[name] end
+    if type(r) == 'function' then return r(...) end
+    return r
+  end
+end
+
+for _, n in ipairs(functions) do api[n] = make(n) end
+api.PopStyleColor, api.PopStyleVar = make('PopStyleColor'), make('PopStyleVar')
+for i, n in ipairs(enums) do api[n] = i end
+
+-- BeginCombo is only closed with EndCombo when it returned true; Begin/BeginChild always pair.
+function mock.reset()
+  mock.counts, mock.calls, mock.queue = {}, {}, {}
+end
+
+function mock.script(name, result)
+  assert(rawget(api, name), 'mock.script: unknown function ' .. tostring(name))
+  mock.queue[name] = mock.queue[name] or {}
+  table.insert(mock.queue[name], result)
+end
+
+function mock.flip(_, ptr) ptr[0] = not ptr[0] return true end
+
+function mock.setTo(v) return function(_, ptr) ptr[0] = v return true end end
+
+function mock.balanced()
+  local c = mock.counts
+  for _, p in ipairs(pairsOf) do
+    if (c[p[1]] or 0) ~= (c[p[2]] or 0) then return false, p[1] .. '/' .. p[2] end
+  end
+  if (c.PushStyleVar1 or 0) + (c.PushStyleVar2 or 0) ~= (c.PopStyleVar or 0) then
+    return false, 'PushStyleVar/PopStyleVar'
+  end
+  return true
+end
+
+function mock.install()
+  mock.reset()
+  _G.bit = _G.bit or require('bit')
+  _G.ui_imgui = setmetatable({}, {
+    __index = function(_, k)
+      local v = api[k]
+      if v == nil then error('ui_imgui.' .. tostring(k) .. ' is not defined in the mock', 2) end
+      return v
+    end,
+  })
+end
+
+return mock
