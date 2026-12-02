@@ -98,16 +98,16 @@ function arc.popStyle()
   im.PopStyleColor(#styleColors())
 end
 
--- True while the content child opened by arc.sidebar is open; arc.window closes it.
-local contentOpen = false
+-- Number of children opened by arc.sidebar that arc.window still has to close.
+local contentOpen = 0
 
 function arc.window(title, state, bodyFn)
   if state.open == false then return end
   local t = arc.theme
   arc.pushStyle()
   im.SetNextWindowSize(im.ImVec2(t.windowSize[1], t.windowSize[2]), im.Cond_FirstUseEver)
-  -- Zero window padding so the sidebar/content children reach the edges; the pushStyle value
-  -- still applies to the children, which read WindowPadding when they begin.
+  -- Zero window padding so the sidebar/content children reach the edges; arc.sidebar insets
+  -- their content by theme.padding itself.
   im.PushStyleVar2(im.StyleVar_WindowPadding, im.ImVec2(0, 0))
   local openPtr = im.BoolPtr(true)
   local flags = bit.bor(im.WindowFlags_NoCollapse, im.WindowFlags_NoScrollbar,
@@ -115,9 +115,10 @@ function arc.window(title, state, bodyFn)
   local visible = im.Begin(title, openPtr, flags)
   im.PopStyleVar(1)
   local ok, err = true, nil
-  contentOpen = false
+  contentOpen = 0
   if visible then ok, err = pcall(bodyFn) end
-  if contentOpen then im.EndChild() contentOpen = false end
+  for _ = 1, contentOpen do im.EndChild() end
+  contentOpen = 0
   im.End()
   arc.popStyle()
   if openPtr[0] == false then state.open = false end
@@ -132,12 +133,16 @@ function arc.sidebar(items, state)
   if not found then page = items[1] and items[1].id end
 
   im.PushStyleColor2(im.Col_ChildBg, v4(t.colors.header))
+  -- Padding is applied by hand: ImGui gives a child zero padding when ChildBorderSize is 0.
   if im.BeginChild1('##arc_sidebar', im.ImVec2(t.sidebarWidth, 0), true) then
+    im.SetCursorPosY(t.padding)
+    im.Indent(t.padding)
+    local rowW = im.GetContentRegionAvail().x - t.padding
     for _, it in ipairs(items) do
       local selected = it.id == page
       im.PushID1(it.id)
       if selected then im.PushStyleColor2(im.Col_Text, v4(t.colors.accent)) end
-      if im.Selectable1(it.label, selected, 0, im.ImVec2(0, t.rowHeight)) then page = it.id end
+      if im.Selectable1(it.label, selected, 0, im.ImVec2(rowW, t.rowHeight)) then page = it.id end
       if selected then im.PopStyleColor(1) end
       im.PopID()
     end
@@ -148,7 +153,12 @@ function arc.sidebar(items, state)
 
   im.SameLine(0, 0)
   im.BeginChild1('##arc_content', im.ImVec2(0, 0), true)
-  contentOpen = true
+  -- Inner child inset by the theme padding (left, top, right, bottom) holds the page content.
+  local p = t.padding
+  im.SetCursorPos(im.ImVec2(p, p))
+  local avail = im.GetContentRegionAvail()
+  im.BeginChild1('##arc_content_inner', im.ImVec2(avail.x - p, avail.y - p), false)
+  contentOpen = 2
   return page
 end
 

@@ -48,7 +48,7 @@ local functions = {
   'PushID1', 'PopID', 'SetNextWindowSize', 'SetNextItemWidth', 'SameLine', 'Spacing', 'Dummy',
   'Separator', 'Indent', 'Unindent', 'AlignTextToFramePadding', 'Text', 'TextColored',
   'Checkbox', 'SliderFloat', 'Selectable1', 'Button',
-  'GetCursorPosX', 'GetCursorPosY', 'SetCursorPosY', 'GetCursorScreenPos', 'GetItemRectMax',
+  'GetCursorPosX', 'GetCursorPosY', 'SetCursorPos', 'SetCursorPosY', 'GetCursorScreenPos', 'GetItemRectMax',
   'GetContentRegionAvail', 'CalcTextSize', 'GetFrameHeight', 'GetTextLineHeight',
   'GetWindowDrawList', 'GetColorU322',
   'ImDrawList_ChannelsSplit', 'ImDrawList_ChannelsSetCurrent', 'ImDrawList_ChannelsMerge',
