@@ -22,10 +22,10 @@
 --   mock.balanced()         -- true when every closer matched the most recently opened scope of its
 --                           -- kind in proper nesting order and nothing is left open; otherwise
 --                           -- false plus a reason (the first violation, or what is still open).
---                           -- Scopes: window, child, group, combo, id, channels, text wrap as a
+--                           -- Scopes: window, child, group, combo, tooltip, id, channels, text wrap as a
 --                           -- nested stack; style color and style var track their owning child.
 --                           -- Begin/BeginChild1 always open a scope; BeginCombo only when it
---                           -- returns true.
+--                           -- returns true; BeginTooltip unless it returns false.
 --
 -- Any ui_imgui member that is not defined here raises an error, so a typo'd or nonexistent
 -- API name fails the test instead of silently returning nil. Every name here was found in
@@ -42,9 +42,12 @@ local pressed, io = {}, {}
 
 -- Return values when nothing is scripted. Value or function(...).
 local defaults = {
-  Begin = true, BeginChild1 = true, BeginCombo = false,
+  Begin = true, BeginChild1 = true, BeginCombo = false, BeginTooltip = true, IsItemHovered = false,
   GetCursorScreenPos = function() return vec2(0, 0) end,
   GetItemRectMax = function() return vec2(100, 50) end,
+  GetItemRectMin = function() return vec2(0, 0) end,
+  GetMainViewport = function() return { Size = vec2(1920, 1080) } end,
+  GetFontSize = 14,
   GetContentRegionAvail = function() return vec2(400, 300) end,
   CalcTextSize = function(s) return vec2(#s * 7, 14) end,
   GetCursorPosX = 0, GetCursorPosY = 0, GetFrameHeight = 22, GetTextLineHeight = 14,
@@ -65,6 +68,7 @@ local defaults = {
 
 local functions = {
   'Begin', 'End', 'BeginChild1', 'EndChild', 'BeginGroup', 'EndGroup', 'BeginCombo', 'EndCombo',
+  'BeginTooltip', 'EndTooltip', 'IsItemHovered', 'GetItemRectMin', 'GetMainViewport', 'GetFontSize',
   'PushStyleColor2', 'PopStyleColor', 'PushStyleVar1', 'PushStyleVar2', 'PopStyleVar',
   'PushID1', 'PopID', 'PushTextWrapPos', 'PopTextWrapPos',
   'SetNextWindowSize', 'SetNextWindowSizeConstraints', 'SetNextItemWidth', 'SameLine', 'Spacing', 'Dummy',
@@ -75,7 +79,8 @@ local functions = {
   'GetContentRegionAvail', 'CalcTextSize', 'GetFrameHeight', 'GetTextLineHeight',
   'GetWindowDrawList', 'GetColorU322',
   'ImDrawList_ChannelsSplit', 'ImDrawList_ChannelsSetCurrent', 'ImDrawList_ChannelsMerge',
-  'ImDrawList_AddRectFilled', 'ImDrawList_AddRect',
+  'ImDrawList_AddRectFilled', 'ImDrawList_AddRect', 'ImDrawList_AddLine', 'ImDrawList_AddCircle',
+  'ImDrawList_AddCircleFilled', 'ImDrawList_AddBezierCubic', 'ImDrawList_AddText1',
   'ImVec2', 'ImVec4', 'BoolPtr', 'FloatPtr', 'ArrayChar',
 }
 
@@ -90,7 +95,7 @@ local enums = {
   'StyleVar_WindowRounding', 'StyleVar_ChildRounding', 'StyleVar_PopupRounding',
   'StyleVar_FrameRounding', 'StyleVar_GrabRounding', 'StyleVar_ScrollbarRounding',
   'StyleVar_WindowBorderSize', 'StyleVar_ChildBorderSize', 'StyleVar_FrameBorderSize',
-  'StyleVar_WindowPadding', 'StyleVar_FramePadding', 'StyleVar_ItemSpacing',
+  'StyleVar_WindowPadding', 'StyleVar_FramePadding', 'StyleVar_ItemSpacing', 'StyleVar_ScrollbarSize',
   'Cond_FirstUseEver',
 }
 for code = string.byte('A'), string.byte('Z') do enums[#enums + 1] = 'Key_' .. string.char(code) end
@@ -108,9 +113,9 @@ end
 
 -- Scope tracking. Openers push a kind; closers must match the top of the stack.
 local openers = { Begin = 'window', BeginChild1 = 'child', BeginGroup = 'group', BeginCombo = 'combo',
-  PushID1 = 'id', ImDrawList_ChannelsSplit = 'channels', PushTextWrapPos = 'wrap' }
+  BeginTooltip = 'tooltip', PushID1 = 'id', ImDrawList_ChannelsSplit = 'channels', PushTextWrapPos = 'wrap' }
 local closers = { End = 'window', EndChild = 'child', EndGroup = 'group', EndCombo = 'combo',
-  PopID = 'id', ImDrawList_ChannelsMerge = 'channels', PopTextWrapPos = 'wrap' }
+  EndTooltip = 'tooltip', PopID = 'id', ImDrawList_ChannelsMerge = 'channels', PopTextWrapPos = 'wrap' }
 local styleOf = { PushStyleColor2 = 'color', PushStyleVar1 = 'var', PushStyleVar2 = 'var',
   PopStyleColor = 'color', PopStyleVar = 'var' }
 
@@ -127,7 +132,7 @@ end
 local function track(name, args, result)
   local kind = openers[name]
   if kind then
-    if name ~= 'BeginCombo' or result then mock.stack[#mock.stack + 1] = { kind = kind, arg = args[1] } end
+    if (name ~= 'BeginCombo' or result) and (name ~= 'BeginTooltip' or result ~= false) then mock.stack[#mock.stack + 1] = { kind = kind, arg = args[1] } end
     return
   end
   kind = closers[name]

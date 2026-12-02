@@ -1,4 +1,5 @@
--- beam.ng(l) fun: an imgui mod menu with vehicle, world, spawn, and key binding tools.
+-- beam.ng(l) fun: an imgui mod menu with vehicle, autopilot, world, spawn, and key binding tools,
+-- plus an ESP overlay and trick scoring.
 -- Toggle it with the "beam.ng(l) fun: toggle menu" binding (Shift+F1 by default).
 
 local M = {}
@@ -6,7 +7,7 @@ M.dependencies = {"ui_imgui", "core_jobsystem", "core_funstuff"}
 
 local im = ui_imgui
 local arc = require("ge/extensions/beamnglfun/arc")
-local max, pi, cos, sin, random = math.max, math.pi, math.cos, math.sin, math.random
+local max, floor, pi, cos, sin, random = math.max, math.floor, math.pi, math.cos, math.sin, math.random
 
 local WINDOW_TITLE = "beam.ng(l) fun"
 local LIST_HEIGHT = 300
@@ -31,19 +32,46 @@ local EXPLOSION_PLANET_MASS = -3e13 -- negative mass repels, same scale as core_
 local EXPLOSION_DEPTH = 0.8        -- m below the vehicle floor
 local EXPLOSION_DURATION = 0.2     -- s of simulated time
 
+local AGGRESSION_MIN, AGGRESSION_MAX = 0.1, 1 -- ai.lua treats 0.3 as everyday driving and 1 as the traction limit
+local SPEED_LIMIT_MAX = 300        -- km/h, 0 means no limit
+local LAPS_MAX = 20
+local TARGET_LIST_HEIGHT = 90
+local TRACK_POINT_SPACING = 8      -- m between recorded track points
+local TRACK_LOOP_DISTANCE = 30     -- m, a recording that ends this close to its start becomes a loop
+local TRACK_STAGGER_POINTS = 3     -- track points between the start positions of racing vehicles
+local ROAD_SEARCH_RADIUS = 1000    -- m around a destination to look for a road node
+
+local ESP_RANGE_MIN, ESP_RANGE_MAX = 50, 3000
+-- Box corners as signs along the bounding box axes, and the 12 edges as corner index pairs.
+local BOX_CORNERS = {{-1, -1, -1}, {1, -1, -1}, {-1, 1, -1}, {1, 1, -1}, {-1, -1, 1}, {1, -1, 1}, {-1, 1, 1}, {1, 1, 1}}
+local BOX_EDGES = {{1, 2}, {3, 4}, {5, 6}, {7, 8}, {1, 3}, {2, 4}, {5, 7}, {6, 8}, {1, 5}, {2, 6}, {3, 7}, {4, 8}}
+
+local TRICK_MESSAGE_CATEGORY = "beamnglfun_trick"
+local TRICK_MESSAGE_SECONDS = 3
+local TRICK_LIVE_MESSAGE_SECONDS = 0.5
+-- FMOD in the game cannot decode Opus, so the landing sound is an Ogg Vorbis file. It is not part
+-- of the repository; the README says how to add one.
+local TRICK_SOUND_PATH = "/art/sound/beamnglfun/thps.ogg"
+
 -- Actions that the Keys page can rebind, in display order.
 local BINDABLE_ACTIONS = {
   {action = "beamnglfun_toggleMenu", label = "Toggle menu"},
   {action = "beamnglfun_flyUp", label = "Fly up"},
   {action = "beamnglfun_flyDown", label = "Fly down"},
+  {action = "beamnglfun_autopilot", label = "Autopilot stop / resume"},
+  {action = "beamnglfun_esp", label = "ESP on / off"},
 }
 
 local isWindowOpen = im.BoolPtr(false)
 
-local NEUTRAL_STATE = {invincible = false, power = 1, grip = 1, ghost = false, infiniteFuel = false, fly = false, flySpeed = 30}
+local NEUTRAL_STATE = {invincible = false, power = 1, grip = 1, ghost = false, infiniteFuel = false, fly = false,
+  flySpeed = 30, tricks = false, invisible = false}
 local carState = deepcopy(NEUTRAL_STATE)
+carState.tricks = true
 local carFlags = {
   invincible = im.BoolPtr(false),
+  invisible = im.BoolPtr(false),
+  tricks = im.BoolPtr(true),
   ghost = im.BoolPtr(false),
   infiniteFuel = im.BoolPtr(false),
   fly = im.BoolPtr(false),
@@ -55,6 +83,27 @@ local gravityValue = im.FloatPtr(EARTH_GRAVITY)
 local simSpeedValue = im.FloatPtr(1)
 local timeOfDayValue = im.FloatPtr(12)
 
+local aggressionValue = im.FloatPtr(0.5)
+local speedLimitValue = im.FloatPtr(0)
+local lapsValue = im.FloatPtr(3)
+local isDrivingInLane = im.BoolPtr(false)
+local isAvoidingCars = im.BoolPtr(true)
+local autopilotTargetId
+local activeAutopilot      -- {label, vehicleId} while the AI drives the player vehicle
+local lastAutopilot        -- {label, buildCommand} for resuming with the toggle key
+local autopilotStatus = ""
+local trackPoints = {}     -- array of {x, y, z}
+local isRecordingTrack = false
+
+local isEspEnabled = im.BoolPtr(false)
+local espRangeValue = im.FloatPtr(500)
+local isEspTracers = im.BoolPtr(false)
+local vehicleLabels = {}   -- id .. partConfig -> display name
+local espColors            -- created on first ESP draw, since ColorF and ColorI are engine globals
+
+local trickScore, bestTrickPoints, lastTrickText = 0, 0, ""
+local hasTrickSound
+
 local filterText = im.ArrayChar(FILTER_LENGTH, "")
 local appliedFilter
 local isReplacing = im.BoolPtr(false)
@@ -63,7 +112,6 @@ local filteredModels = {}
 local selectedModelKey
 local selectedConfigs = {} -- sorted array of {key, label} for selectedModelKey
 
-local nameCacheKey, nameCacheValue
 local topSpeed = 0         -- m/s, since the last vehicle switch
 local launchTimer          -- s since the car last left a standstill, nil when not armed
 local lastZeroToHundred    -- s
@@ -80,6 +128,7 @@ local function isCarStateModified()
 end
 
 local function pushCarState(veh, state)
+  veh:setMeshAlpha(state.invisible and 0 or 1, "")
   veh:queueLuaCommand("extensions.load('beamnglfun_car') beamnglfun_car.setState(" .. serialize(state) .. ")")
 end
 
@@ -91,7 +140,7 @@ end
 
 local function getVehicleLabel(veh)
   local cacheKey = veh:getId() .. veh.partConfig
-  if cacheKey == nameCacheKey then return nameCacheValue end
+  if vehicleLabels[cacheKey] then return vehicleLabels[cacheKey] end
   local model = core_vehicles.getModel(veh.JBeam)
   local label = veh.JBeam
   if model.model then
@@ -100,7 +149,7 @@ local function getVehicleLabel(veh)
     local config = configKey and model.configs and model.configs[configKey]
     if config and config.Name then label = label .. " - " .. config.Name end
   end
-  nameCacheKey, nameCacheValue = cacheKey, label
+  vehicleLabels[cacheKey] = label
   return label
 end
 
@@ -166,10 +215,245 @@ local function flingOthers()
   end)
 end
 
--- mode: an ai.lua mode such as "chase", "flee", or "disabled". The player is the target.
+-- mode: an ai.lua mode such as "chase", "follow", "flee", or "disabled". The player is the target.
 local function setOthersAiMode(mode)
   local command = string.format("ai.setMode(%q) ai.setTargetObjectID(%d)", mode, be:getPlayerVehicleID(0))
   forEachOtherVehicle(function(veh) veh:queueLuaCommand(command) end)
+end
+
+-- AI driving settings from the Drive page, as vehicle Lua. Traffic mode sets its own speed and lane rules.
+local function buildAiSettings(isTraffic)
+  local command = string.format("ai.setAggression(%f) ai.setAvoidCars(%q)", aggressionValue[0], isAvoidingCars[0] and "on" or "off")
+  if isTraffic then return command end
+  command = command .. string.format(" ai.driveInLane(%q)", isDrivingInLane[0] and "on" or "off")
+  if speedLimitValue[0] >= 1 then
+    return command .. string.format(" ai.setSpeedMode('limit') ai.setSpeed(%f)", speedLimitValue[0] / MS_TO_KMH)
+  end
+  return command .. " ai.setSpeedMode('off')"
+end
+
+-- buildCommand returns the vehicle Lua that starts the AI, or nil and a reason.
+local function engageAutopilot(label, buildCommand)
+  local veh = getPlayerVehicle(0)
+  if not veh then
+    autopilotStatus = "No vehicle."
+    return
+  end
+  local command, reason = buildCommand(veh)
+  if not command then
+    autopilotStatus = reason
+    return
+  end
+  veh:queueLuaCommand(command .. " extensions.load('beamnglfun_car') beamnglfun_car.watchTakeover(true)")
+  activeAutopilot = {label = label, vehicleId = veh:getId()}
+  lastAutopilot = {label = label, buildCommand = buildCommand}
+  autopilotStatus = ""
+end
+
+local function stopAutopilot()
+  if not activeAutopilot then return end
+  local veh = getObjectByID(activeAutopilot.vehicleId)
+  if veh then
+    veh:queueLuaCommand("ai.setMode('disabled') if beamnglfun_car then beamnglfun_car.watchTakeover(false) end")
+  end
+  activeAutopilot = nil
+end
+
+local function toggleAutopilot()
+  if activeAutopilot then
+    stopAutopilot()
+  elseif lastAutopilot then
+    engageAutopilot(lastAutopilot.label, lastAutopilot.buildCommand)
+  end
+end
+
+-- Called from vehicle Lua when the driver took control back (reason "driver") or the AI stopped
+-- by itself (reason "ai": arrived, no route, or no road close enough).
+local function onAutopilotReleased(vehicleId, reason)
+  if activeAutopilot and activeAutopilot.vehicleId == vehicleId then
+    activeAutopilot = nil
+    autopilotStatus = reason == "driver" and "You took control." or "The AI stopped: arrived, no route, or no road nearby."
+  end
+end
+
+-- Returns the road graph node nearest to pos, or nil.
+local function findRoadNode(pos)
+  local node1, node2 = map.findClosestRoad(pos, ROAD_SEARCH_RADIUS)
+  if not node1 then return end
+  local nodes = map.getMap().nodes
+  if node2 and nodes[node1] and nodes[node2] and nodes[node2].pos:distance(pos) < nodes[node1].pos:distance(pos) then
+    return node2
+  end
+  return node1
+end
+
+local function buildDriveTo(getPosition, missingReason)
+  return function()
+    local pos = getPosition()
+    if not pos then return nil, missingReason end
+    local node = findRoadNode(pos)
+    if not node then return nil, "No road near the destination." end
+    return string.format("ai.setState({mode = 'manual'}) ai.setTarget(%q) ", node) .. buildAiSettings(false)
+  end
+end
+
+local function getTargetVehicle()
+  return autopilotTargetId and autopilotTargetId ~= be:getPlayerVehicleID(0) and getObjectByID(autopilotTargetId)
+end
+
+local function buildTargetMode(mode)
+  return function()
+    local target = getTargetVehicle()
+    if not target then return nil, "Pick a target vehicle first." end
+    return string.format("ai.setMode(%q) ai.setTargetObjectID(%d) ", mode, target:getId()) .. buildAiSettings(false)
+  end
+end
+
+local function getRouteEnd()
+  local planner = core_groundMarkers and core_groundMarkers.routePlanner
+  local path = planner and planner.path
+  return path and path[#path] and vec3(path[#path].pos)
+end
+
+local function isTrackLoop()
+  local count = #trackPoints
+  return count > 2 and trackPoints[1] == trackPoints[count]
+end
+
+-- Returns the track starting at point offset + 1. A loop wraps around; an open track is cut short.
+local function rotateTrack(offset)
+  if offset == 0 then return trackPoints end
+  local rotated = {}
+  if isTrackLoop() then
+    local count = #trackPoints - 1
+    for i = 0, count - 1 do rotated[#rotated + 1] = trackPoints[(offset + i) % count + 1] end
+    rotated[#rotated + 1] = rotated[1]
+  else
+    for i = offset + 1, #trackPoints do rotated[#rotated + 1] = trackPoints[i] end
+  end
+  return rotated
+end
+
+local function buildTrackCommand(points)
+  if #points < 2 then return nil, "Record a track first." end
+  local options = {
+    script = points,
+    noOfLaps = isTrackLoop() and floor(lapsValue[0]) or 1,
+    aggression = aggressionValue[0],
+    avoidCars = isAvoidingCars[0] and "on" or "off",
+  }
+  if speedLimitValue[0] >= 1 then
+    options.routeSpeedMode = "limit"
+    options.routeSpeed = speedLimitValue[0] / MS_TO_KMH
+  end
+  return "ai.driveUsingPath(" .. serialize(options) .. ")"
+end
+
+-- Every other vehicle races the track, each starting a few points further along.
+local function raceTrackWithOthers()
+  forEachOtherVehicle(function(veh, index)
+    local command = buildTrackCommand(rotateTrack(index * TRACK_STAGGER_POINTS))
+    if command then veh:queueLuaCommand(command) end
+  end)
+end
+
+local function setTrackRecording(isRecording)
+  isRecordingTrack = isRecording
+  if isRecording then
+    table.clear(trackPoints)
+    return
+  end
+  local count = #trackPoints
+  if count > 2 then
+    local first = trackPoints[1]
+    if vec3(trackPoints[count]):distance(vec3(first)) <= TRACK_LOOP_DISTANCE then
+      trackPoints[count + 1] = first
+    end
+  end
+end
+
+local function recordTrackPoint()
+  local veh = getPlayerVehicle(0)
+  if not veh then return end
+  local x, y, z = veh:getPositionXYZ()
+  local last = trackPoints[#trackPoints]
+  if last then
+    local dx, dy, dz = x - last.x, y - last.y, z - last.z
+    if dx * dx + dy * dy + dz * dz < TRACK_POINT_SPACING * TRACK_POINT_SPACING then return end
+  end
+  trackPoints[#trackPoints + 1] = {x = x, y = y, z = z}
+end
+
+local function drawVehicleBox(oobb, color)
+  local center = vec3(oobb:getCenter())
+  local halfExtents = oobb:getHalfExtents()
+  local axisX = vec3(oobb:getAxis(0)) * halfExtents.x
+  local axisY = vec3(oobb:getAxis(1)) * halfExtents.y
+  local axisZ = vec3(oobb:getAxis(2)) * halfExtents.z
+  local corners = {}
+  for i, signs in ipairs(BOX_CORNERS) do
+    corners[i] = center + axisX * signs[1] + axisY * signs[2] + axisZ * signs[3]
+  end
+  for _, edge in ipairs(BOX_EDGES) do
+    debugDrawer:drawLine(corners[edge[1]], corners[edge[2]], color)
+  end
+  return center, axisZ
+end
+
+-- Draws a box, a label, and optionally a line from the player for every other vehicle in range.
+local function drawEsp()
+  espColors = espColors or {
+    box = ColorF(0.2, 1, 0.4, 1), target = ColorF(1, 0.8, 0.1, 1),
+    text = ColorF(1, 1, 1, 1), textBackground = ColorI(0, 0, 0, 160),
+  }
+  local playerId = be:getPlayerVehicleID(0)
+  local player = getPlayerVehicle(0)
+  local origin = player and vec3(player:getPosition())
+  local range = espRangeValue[0]
+  for vid, veh in activeVehiclesIterator() do
+    if vid ~= playerId then
+      local oobb = veh:getSpawnWorldOOBB()
+      local distance = origin and vec3(oobb:getCenter()):distance(origin) or 0
+      if distance <= range then
+        local color = vid == autopilotTargetId and espColors.target or espColors.box
+        local center, axisZ = drawVehicleBox(oobb, color)
+        local vx, vy, vz = veh:getVelocityXYZ()
+        local text = string.format("%s  %.0f m  %.0f km/h", getVehicleLabel(veh), distance,
+          math.sqrt(vx * vx + vy * vy + vz * vz) * MS_TO_KMH)
+        debugDrawer:drawTextAdvanced(center + axisZ, text, espColors.text, true, false, espColors.textBackground)
+        if origin and isEspTracers[0] then debugDrawer:drawLine(origin, center, color) end
+      end
+    end
+  end
+end
+
+local function toggleEsp()
+  isEspEnabled[0] = not isEspEnabled[0]
+end
+
+local function playTrickSound()
+  if hasTrickSound == nil then
+    hasTrickSound = FS:fileExists(TRICK_SOUND_PATH)
+    if not hasTrickSound then log("I", "beamnglfun", "no trick sound at " .. TRICK_SOUND_PATH) end
+  end
+  if hasTrickSound then Engine.Audio.playOnce("AudioGui", TRICK_SOUND_PATH) end
+end
+
+-- Called from vehicle Lua with the current jump while airborne (isFinal false) and once on touchdown.
+local function onTrick(name, points, isFinal, isLanded)
+  if not isFinal then
+    guihooks.message(string.format("%s  %d", name, points), TRICK_LIVE_MESSAGE_SECONDS, TRICK_MESSAGE_CATEGORY)
+    return
+  end
+  if isLanded then
+    trickScore = trickScore + points
+    bestTrickPoints = max(bestTrickPoints, points)
+    lastTrickText = string.format("%s  +%d", name, points)
+    playTrickSound()
+  else
+    lastTrickText = "Bail! " .. name
+  end
+  guihooks.message(lastTrickText, TRICK_MESSAGE_SECONDS, TRICK_MESSAGE_CATEGORY)
 end
 
 local function setGravity(gravity)
@@ -368,6 +652,8 @@ local function drawCarPage()
     drawCarCheckbox("Invincible", "invincible")
     drawCarCheckbox("Ghost (no collisions)", "ghost")
     drawCarCheckbox("Infinite fuel", "infiniteFuel")
+    drawCarCheckbox("Invisible", "invisible")
+    drawCarCheckbox("Trick points", "tricks")
     drawCarCheckbox("Fly", "fly")
     if carFlags.fly[0] then
       arc.text("Throttle/brake: forward/back, steer: turn, fly up/down keys: climb/descend", true)
@@ -380,6 +666,10 @@ local function drawCarPage()
       carState.power, carState.grip = 1, 1
       local veh = getPlayerVehicle(0)
       if veh then pushCarState(veh, carState) end
+    end
+    if carFlags.tricks[0] then
+      arc.text(string.format("Trick score %d   best %d   %s", trickScore, bestTrickPoints, lastTrickText))
+      if arc.button("Reset score") then trickScore, bestTrickPoints, lastTrickText = 0, 0, "" end
     end
   end)
 
@@ -406,11 +696,19 @@ local function drawWorldPage()
     if arc.button("Fling") then flingOthers() end
     arc.sameLine()
     if arc.button("Delete") then core_vehicles.removeAllExceptCurrent() end
+    if arc.button("AI: follow me") then setOthersAiMode("follow") end
+    arc.sameLine()
     if arc.button("AI: chase me") then setOthersAiMode("chase") end
     arc.sameLine()
     if arc.button("AI: flee") then setOthersAiMode("flee") end
     arc.sameLine()
     if arc.button("AI: stop") then setOthersAiMode("disabled") end
+  end)
+
+  arc.card("ESP", function()
+    arc.toggle("ESP: boxes and labels on other vehicles", isEspEnabled)
+    arc.toggle("Lines", isEspTracers)
+    arc.slider("ESP range (m)", espRangeValue, ESP_RANGE_MIN, ESP_RANGE_MAX, "%.0f")
   end)
 
   arc.card("Gravity", function()
@@ -432,6 +730,83 @@ local function drawWorldPage()
     if arc.button("Noon") then setTimeOfDayHours(12) end
     arc.sameLine()
     if arc.button("Midnight") then setTimeOfDayHours(0) end
+  end)
+end
+
+local function drawAutopilotButton(label, buildCommand)
+  if arc.button(label) then engageAutopilot(label, buildCommand) end
+end
+
+local function applyAiSettingsNow()
+  local veh = activeAutopilot and getObjectByID(activeAutopilot.vehicleId)
+  if veh then veh:queueLuaCommand(buildAiSettings(false)) end
+end
+
+local function drawTargetList()
+  local player = getPlayerVehicle(0)
+  local origin = player and vec3(player:getPosition())
+  forEachOtherVehicle(function(veh)
+    local vid = veh:getId()
+    local distance = origin and vec3(veh:getPosition()):distance(origin) or 0
+    if arc.selectable(string.format("%s  %.0f m##target%d", getVehicleLabel(veh), distance, vid), vid == autopilotTargetId) then
+      autopilotTargetId = vid
+    end
+  end)
+end
+
+local function drawDrivePage()
+  arc.card("Autopilot", function()
+    arc.text("Autopilot: " .. (activeAutopilot and activeAutopilot.label or "off") .. "   " .. autopilotStatus)
+    if activeAutopilot then
+      if arc.button("Stop") then stopAutopilot() end
+    end
+    arc.text("Throttle, brake, or steering takes control back.", true)
+  end)
+
+  arc.card("Target vehicle", function()
+    arc.list("targets", nil, TARGET_LIST_HEIGHT, drawTargetList)
+    drawAutopilotButton("Follow target", buildTargetMode("follow"))
+    arc.sameLine()
+    drawAutopilotButton("Chase target", buildTargetMode("chase"))
+    arc.sameLine()
+    drawAutopilotButton("Drive to target", buildDriveTo(function()
+      local target = getTargetVehicle()
+      return target and vec3(target:getPosition())
+    end, "Pick a target vehicle first."))
+  end)
+
+  arc.card("Modes", function()
+    drawAutopilotButton("Drive to camera", buildDriveTo(function()
+      local pos = core_camera.getPosition()
+      return pos and vec3(pos)
+    end, "No camera."))
+    arc.sameLine()
+    drawAutopilotButton("Drive to map route end", buildDriveTo(getRouteEnd, "Set a destination on the big map first."))
+    drawAutopilotButton("Roam", function() return "ai.setMode('random') " .. buildAiSettings(false) end)
+    arc.sameLine()
+    drawAutopilotButton("Traffic", function() return "ai.setMode('traffic') " .. buildAiSettings(true) end)
+    arc.sameLine()
+    drawAutopilotButton("Drive every road", function() return "ai.spanMap(0) " .. buildAiSettings(false) end)
+  end)
+
+  arc.card("Driving style", function()
+    drawSlider("Aggression", aggressionValue, AGGRESSION_MIN, AGGRESSION_MAX, "%.2f", applyAiSettingsNow)
+    drawSlider("Speed limit (km/h, 0 = none)", speedLimitValue, 0, SPEED_LIMIT_MAX, "%.0f", applyAiSettingsNow)
+    if arc.toggle("Drive in lane", isDrivingInLane) then applyAiSettingsNow() end
+    if arc.toggle("Avoid cars", isAvoidingCars) then applyAiSettingsNow() end
+  end)
+
+  arc.card("Track", function()
+    if arc.button(isRecordingTrack and "Stop recording" or "Record track") then setTrackRecording(not isRecordingTrack) end
+    arc.sameLine()
+    arc.text(string.format("%d points, %s", #trackPoints, isTrackLoop() and "loop" or "open"))
+    if isRecordingTrack then
+      arc.text("Drive the track; end near the start to make a loop.", true)
+    end
+    arc.slider("Laps (loops only)", lapsValue, 1, LAPS_MAX, "%.0f")
+    drawAutopilotButton("Race track", function() return buildTrackCommand(trackPoints) end)
+    arc.sameLine()
+    if arc.button("Others race it") then raceTrackWithOthers() end
   end)
 end
 
@@ -504,17 +879,29 @@ local function drawKeysPage()
   end)
 end
 
+-- rows: the widest rows of each page, for the minimum window width. lines and fixed: the page height in
+-- arc rows plus list pixels, for the default size. tests/menu_spec.lua checks both against what each page draws.
 local PAGES = {
-  {id = "car", label = "Car", draw = drawCarPage},
-  {id = "world", label = "World", draw = drawWorldPage},
-  {id = "spawn", label = "Spawn", draw = drawSpawnPage},
-  {id = "keys", label = "Keys", draw = drawKeysPage},
+  {id = "car", label = "Car", icon = "car", draw = drawCarPage, lines = 27,
+    rows = {{"Ignite", "Extinguish", "Explode me"}, {slider = "Fly speed (m/s)"}}},
+  {id = "drive", label = "Drive", icon = "drive", draw = drawDrivePage, lines = 29, fixed = TARGET_LIST_HEIGHT + 6,
+    rows = {{"Follow target", "Chase target", "Drive to target"}, {"Drive to camera", "Drive to map route end"},
+      {slider = "Speed limit (km/h, 0 = none)"}}},
+  {id = "world", label = "World", icon = "world", draw = drawWorldPage, lines = 26,
+    rows = {{"Teleport all to me", "Explode", "Fling", "Delete"}, {"AI: follow me", "AI: chase me", "AI: flee", "AI: stop"},
+      {toggle = "ESP: boxes and labels on other vehicles"}}},
+  {id = "spawn", label = "Spawn", icon = "spawn", draw = drawSpawnPage, lines = 12, fixed = LIST_HEIGHT + 6,
+    rows = {{toggle = "Replace current vehicle"}}},
+  {id = "keys", label = "Keys", icon = "keys", draw = drawKeysPage, lines = 15,
+    rows = {{"Press a key..."}}},
 }
 local currentPage = PAGES[1].id
+local isSidebarCollapsed = im.BoolPtr(false) -- session only, kept while the menu is closed
+local LAYOUT = {pages = PAGES, collapsed = isSidebarCollapsed}
 
 local function drawMenu(speed)
   local shownPage, visible
-  shownPage, visible, currentPage = arc.sidebar(PAGES, currentPage)
+  shownPage, visible, currentPage = arc.sidebar(PAGES, currentPage, isSidebarCollapsed)
   if not visible then return end
   for _, page in ipairs(PAGES) do
     if page.id == shownPage then
@@ -534,11 +921,24 @@ local function drawGuarded(drawFn, ...)
   end
 end
 
+-- An ESP error turns the ESP off so it is logged once instead of every frame.
+local function updateOverlays()
+  if isRecordingTrack then recordTrackPoint() end
+  if isEspEnabled[0] then
+    local ok, err = pcall(drawEsp)
+    if not ok then
+      isEspEnabled[0] = false
+      log("E", "beamnglfun", "ESP draw failed, turning ESP off: " .. tostring(err))
+    end
+  end
+end
+
 local function onUpdate(_, dtSim)
   local speed = updatePerformance(dtSim)
+  updateOverlays()
   if not isWindowOpen[0] then return end
   -- arc.window closes every scope a failed draw left open before the error reaches drawGuarded.
-  drawGuarded(arc.window, WINDOW_TITLE, isWindowOpen, drawMenu, speed)
+  drawGuarded(arc.window, WINDOW_TITLE, isWindowOpen, LAYOUT, drawMenu, speed)
 end
 
 local function toggle()
@@ -566,13 +966,25 @@ local function onVehicleSpawned(vid, veh)
   if vid == be:getPlayerVehicleID(0) and isCarStateModified() then pushCarState(veh, carState) end
 end
 
+-- Trick points are on by default, so the player vehicle gets the state as soon as the menu loads.
+local function onExtensionLoaded()
+  local veh = getPlayerVehicle(0)
+  if veh and isCarStateModified() then pushCarState(veh, carState) end
+end
+
 local function onExtensionUnloaded()
+  stopAutopilot()
   local veh = getPlayerVehicle(0)
   if veh and isCarStateModified() then pushCarState(veh, NEUTRAL_STATE) end
 end
 
 M.toggle = toggle
+M.toggleAutopilot = toggleAutopilot
+M.toggleEsp = toggleEsp
+M.onAutopilotReleased = onAutopilotReleased
+M.onTrick = onTrick
 M.onUpdate = onUpdate
+M.onExtensionLoaded = onExtensionLoaded
 M.onVehicleSwitched = onVehicleSwitched
 M.onVehicleSpawned = onVehicleSpawned
 M.onExtensionUnloaded = onExtensionUnloaded

@@ -1,10 +1,10 @@
 -- Vehicle-side half of beam.ng(l) fun: invincibility, power and grip scaling, ghost mode,
--- infinite fuel, and flight.
--- The game engine side (beamnglfun_menu) drives it through setState().
+-- infinite fuel, flight, trick scoring, and handing control back from the AI autopilot.
+-- The game engine side (beamnglfun_menu) drives it through setState() and watchTakeover().
 
 local M = {}
 
-local min, max = math.min, math.max
+local min, max, abs, floor, pi = math.min, math.max, math.abs, math.floor, math.pi
 
 local FLY_VELOCITY_RESPONSE = 2.5 -- 1/s, how fast the velocity converges to the stick target
 local FLY_MAX_ACCEL = 40          -- m/s^2, caps the steering force so collisions still matter
@@ -14,8 +14,20 @@ local LEVEL_DAMPING = 10          -- 1/s, damps roll and pitch oscillation
 local YAW_RATE_MAX = 1.6          -- rad/s at full steering
 local YAW_RESPONSE = 6            -- 1/s
 local MIN_HEADING_LENGTH = 0.1    -- below this the nose points almost straight up or down
+local FIRE_CHECK_INTERVAL = 0.5   -- s between checks for burning nodes while invincible
+local TAKEOVER_THRESHOLD = 0.15   -- driver input change that hands control back from the AI
+local DRIVER_INPUTS = {"throttle", "brake", "steering", "parkingbrake"}
 
-local state = {invincible = false, power = 1, grip = 1, ghost = false, infiniteFuel = false, fly = false, flySpeed = 30}
+local TRICK_MIN_AIR_TIME = 0.4    -- s, shorter hops are bumps, not tricks
+local TRICK_LANDED_UP_MIN = 0.6   -- up vector z on touchdown; below this the landing is a bail
+local TRICK_REPORT_INTERVAL = 0.1 -- s between live updates sent to the menu while airborne
+local TRICK_TURN_TOLERANCE = 0.2  -- fraction of a turn still counted, since an upright landing ends a bit short
+local AIR_POINTS_PER_SECOND = 100
+local SPIN_POINTS = 100           -- per 180 degrees around the up axis
+local FLIP_POINTS = 500           -- per full turn around the right axis
+local ROLL_POINTS = 400           -- per full turn around the forward axis
+
+local state = {invincible = false, power = 1, grip = 1, ghost = false, infiniteFuel = false, fly = false, flySpeed = 30, tricks = false}
 local isReapplyPending = false
 local liftUp, liftDown = 0, 0
 
@@ -24,7 +36,60 @@ local prevFwd, prevUp, prevRight = vec3(), vec3(), vec3()
 local hasPrevBasis = false
 local linearAccel, angularAccel = vec3(), vec3()
 
+local originalDeflateTire
+local originalBreakers = {}       -- device -> {lockUp, onBreak} replaced while invincible
+local fireCheckTimer = 0
+local takeoverBaseline            -- driver input values when the autopilot engaged, nil when not watching
+local trick                       -- current jump: airTime, roll, pitch, and yaw (rad), nil while grounded
+local trickFwd, trickUp, trickRight = vec3(), vec3(), vec3()
+
+local function nop() end
+
+-- Engines and gearboxes break through device:lockUp() and device:onBreak() (overrev, hydrolock,
+-- oil starvation, impacts), and tires pop through beamstate.deflateTire() (spike strips, heat).
+-- Beam strength alone does not cover those, so they are disabled while invincible.
+local function applyDamageGuards(isEnabled)
+  if isEnabled then
+    if not originalDeflateTire then
+      originalDeflateTire = beamstate.deflateTire
+      beamstate.deflateTire = nop
+    end
+    for _, device in pairs(powertrain.getDevices()) do
+      if not originalBreakers[device] and (device.lockUp or device.onBreak) then
+        originalBreakers[device] = {device.lockUp, device.onBreak}
+        if device.lockUp then device.lockUp = nop end
+        if device.onBreak then device.onBreak = nop end
+      end
+    end
+  else
+    if originalDeflateTire then
+      beamstate.deflateTire = originalDeflateTire
+      originalDeflateTire = nil
+    end
+    for device, saved in pairs(originalBreakers) do
+      device.lockUp, device.onBreak = saved[1], saved[2]
+    end
+    table.clear(originalBreakers)
+  end
+end
+
+local function stopPuncturesAndFire(dt)
+  for _, wheel in pairs(wheels.wheels) do
+    wheel.isPunctured = false
+  end
+  fireCheckTimer = fireCheckTimer - dt
+  if fireCheckTimer > 0 then return end
+  fireCheckTimer = FIRE_CHECK_INTERVAL
+  for _, node in pairs(fire.hotNodes) do
+    if (node.intensity or 0) > 0 then
+      fire.extinguishVehicle()
+      return
+    end
+  end
+end
+
 local function applyInvincible(isEnabled)
+  applyDamageGuards(isEnabled)
   for _, beam in pairs(v.data.beams) do
     if isEnabled then
       obj:setBeamStrength(beam.cid, math.huge)
@@ -69,15 +134,98 @@ local function refillStorages()
   end
 end
 
--- Estimates the world-space angular velocity from how the body axes moved since the last frame.
--- For a unit axis a rotated by w*dt: cross(a0, a1) = (w - a(a.w))dt, and summing over three
--- orthogonal axes gives 2w*dt. This avoids depending on the sign convention of the roll/pitch/yaw API.
+-- Returns the world-space rotation vector (axis times angle) between two body bases.
+-- For a unit axis a rotated by r: cross(a0, a1) = r - a(a.r), and summing over three
+-- orthogonal axes gives 2r. This avoids depending on the sign convention of the roll/pitch/yaw API.
+local function rotationBetween(fwd0, up0, right0, fwd, up, right)
+  return (fwd0:cross(fwd) + up0:cross(up) + right0:cross(right)) / 2
+end
+
 local function estimateAngularVelocity(fwd, up, right, dt)
-  local w = (prevFwd:cross(fwd) + prevUp:cross(up) + prevRight:cross(right)) / (2 * dt)
+  local w = rotationBetween(prevFwd, prevUp, prevRight, fwd, up, right) / dt
   prevFwd:set(fwd)
   prevUp:set(up)
   prevRight:set(right)
   return w
+end
+
+local function countTurns(angle, turn)
+  return floor(abs(angle) / turn + TRICK_TURN_TOLERANCE)
+end
+
+-- Names and scores a jump. Angles are accumulated rotations in rad around the body's forward (roll),
+-- right (pitch, positive lifts the nose), and up (yaw) axes.
+-- Returns the trick name and its points; each distinct rotation trick adds 1 to the multiplier.
+local function describeTrick(airTime, roll, pitch, yaw)
+  local spins = countTurns(yaw, pi)
+  local flips = countTurns(pitch, 2 * pi)
+  local rolls = countTurns(roll, 2 * pi)
+  local parts = {string.format("Air %.1f s", airTime)}
+  local multiplier = 1
+  if spins > 0 then
+    parts[#parts + 1] = (spins * 180) .. " Spin"
+    multiplier = multiplier + 1
+  end
+  if flips > 0 then
+    parts[#parts + 1] = (pitch > 0 and "Backflip" or "Frontflip") .. (flips > 1 and (" x" .. flips) or "")
+    multiplier = multiplier + 1
+  end
+  if rolls > 0 then
+    parts[#parts + 1] = "Barrel Roll" .. (rolls > 1 and (" x" .. rolls) or "")
+    multiplier = multiplier + 1
+  end
+  local base = floor(airTime * AIR_POINTS_PER_SECOND) + spins * SPIN_POINTS + flips * FLIP_POINTS + rolls * ROLL_POINTS
+  local name = table.concat(parts, " + ")
+  if multiplier > 1 then name = name .. " x" .. multiplier end
+  return name, base * multiplier
+end
+
+-- Wheel contact material -1 on both sides means the wheel touches nothing, the same test as
+-- the game's airtime statistic (extensions/gameplayStatisticModules/watchAirtime.lua).
+local function isAirborne()
+  if (wheels.wheelCount or 0) == 0 then return false end
+  for i = 0, wheels.wheelCount - 1 do
+    local wheel = wheels.wheels[i]
+    if wheel and (wheel.contactMaterialID1 ~= -1 or wheel.contactMaterialID2 ~= -1) then return false end
+  end
+  return true
+end
+
+local function reportTrick(name, points, isFinal, isLanded)
+  obj:queueGameEngineLua(string.format("if beamnglfun_menu then beamnglfun_menu.onTrick(%q, %d, %s, %s) end",
+    name, points, tostring(isFinal), tostring(isLanded)))
+end
+
+local function updateTricks(dt)
+  local fwd = obj:getDirectionVector():normalized()
+  local up = obj:getDirectionVectorUp():normalized()
+  local right = fwd:cross(up)
+  if isAirborne() then
+    if not trick then
+      trick = {airTime = 0, roll = 0, pitch = 0, yaw = 0, reportTimer = 0}
+    else
+      local rotation = rotationBetween(trickFwd, trickUp, trickRight, fwd, up, right)
+      trick.roll = trick.roll + rotation:dot(fwd)
+      trick.pitch = trick.pitch + rotation:dot(right)
+      trick.yaw = trick.yaw + rotation:dot(up)
+      trick.airTime = trick.airTime + dt
+      trick.reportTimer = trick.reportTimer - dt
+      if trick.airTime >= TRICK_MIN_AIR_TIME and trick.reportTimer <= 0 then
+        trick.reportTimer = TRICK_REPORT_INTERVAL
+        local name, points = describeTrick(trick.airTime, trick.roll, trick.pitch, trick.yaw)
+        reportTrick(name, points, false, false)
+      end
+    end
+    trickFwd:set(fwd)
+    trickUp:set(up)
+    trickRight:set(right)
+  elseif trick then
+    if trick.airTime >= TRICK_MIN_AIR_TIME then
+      local name, points = describeTrick(trick.airTime, trick.roll, trick.pitch, trick.yaw)
+      reportTrick(name, points, true, up.z >= TRICK_LANDED_UP_MIN)
+    end
+    trick = nil
+  end
 end
 
 local function updateFlight(dt)
@@ -141,6 +289,7 @@ local function setState(newState)
   if newState.grip ~= state.grip then applyGrip(newState.grip) end
   if newState.ghost ~= state.ghost then obj:setGhostEnabled(newState.ghost) end
   if newState.fly ~= state.fly then hasPrevBasis = false end
+  if not newState.tricks or newState.fly then trick = nil end
   state = newState
 end
 
@@ -150,14 +299,57 @@ local function setLift(direction, value)
   if direction > 0 then liftUp = value else liftDown = value end
 end
 
+-- Starts or stops watching for driver input while the AI drives this vehicle.
+-- isWatching: true right after the menu engages the autopilot.
+local function watchTakeover(isWatching)
+  if not isWatching then
+    takeoverBaseline = nil
+    return
+  end
+  local driver = input.lastInputs["local"] or {}
+  takeoverBaseline = {}
+  for _, inputName in ipairs(DRIVER_INPUTS) do takeoverBaseline[inputName] = driver[inputName] or 0 end
+end
+
+local function notifyReleased(reason)
+  takeoverBaseline = nil
+  obj:queueGameEngineLua(string.format("if beamnglfun_menu then beamnglfun_menu.onAutopilotReleased(%d, %q) end", obj:getId(), reason))
+end
+
+-- Any throttle, brake, steering, or handbrake change disables the AI. The AI overwrote the input
+-- state every frame, so the driver's current values are sent again to apply keys already held.
+-- The AI also turns itself off on arrival or when no road is close enough (ai.lua warningAIDisabled).
+local function checkTakeover()
+  if ai.mode == "disabled" then
+    notifyReleased("ai")
+    return
+  end
+  local driver = input.lastInputs["local"]
+  if not driver then return end
+  for _, inputName in ipairs(DRIVER_INPUTS) do
+    if math.abs((driver[inputName] or 0) - takeoverBaseline[inputName]) > TAKEOVER_THRESHOLD then
+      ai.setMode("disabled")
+      for _, name in ipairs(DRIVER_INPUTS) do
+        input.event(name, driver[name] or 0, FILTER_KBD, nil, nil, nil, "local")
+      end
+      notifyReleased("driver")
+      return
+    end
+  end
+end
+
 local function updateGFX(dt)
   if isReapplyPending then
     isReapplyPending = false
     applyAll()
   end
+  if takeoverBaseline then checkTakeover() end
+  if state.invincible then stopPuncturesAndFire(dt) end
   if state.infiniteFuel then refillStorages() end
   if state.fly and dt > 0 then
     updateFlight(dt)
+  elseif state.tricks and dt > 0 then
+    updateTricks(dt)
   end
 end
 
@@ -166,10 +358,13 @@ end
 local function onReset()
   isReapplyPending = true
   hasPrevBasis = false
+  trick = nil
 end
 
 M.setState = setState
 M.setLift = setLift
+M.watchTakeover = watchTakeover
+M.describeTrick = describeTrick
 M.updateGFX = updateGFX
 M.onReset = onReset
 
