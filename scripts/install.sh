@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install, uninstall or package the ballmg_trainer mod.
+# Install, uninstall or package the beamngl_fun mod.
 set -euo pipefail
 
 usage() {
@@ -24,7 +24,7 @@ esac
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 mod="$repo/mod"
-marker=".ballmg_trainer_copy"
+marker=".beamngl_fun_copy"
 
 [ -d "$mod" ] || die "mod directory not found: $mod"
 real_mod="$(realpath "$mod")"
@@ -39,15 +39,15 @@ if [ "$mode" = zip ]; then
   mkdir -p "$dist"
   work="$(mktemp -d "$dist/.build.XXXXXX")" || die "cannot create a temp directory in $dist"
   (cd "$mod" && zip -qrX "$work/out.zip" .)
-  mv -fT "$work/out.zip" "$dist/ballmg_trainer.zip"
-  echo "built $dist/ballmg_trainer.zip"
+  mv -fT "$work/out.zip" "$dist/beamngl_fun.zip"
+  echo "built $dist/beamngl_fun.zip"
   exit 0
 fi
 
 user_dir="${BEAMNG_USER_DIR:-$HOME/.local/share/BeamNG/BeamNG.drive/current}"
 [ -d "$user_dir" ] || die "BeamNG user folder not found: $user_dir (set BEAMNG_USER_DIR)"
 unpacked="$user_dir/mods/unpacked"
-target="$unpacked/ballmg_trainer"
+target="$unpacked/beamngl_fun"
 
 # True if $target is a symlink to this repo's mod/ (resolved, or dangling with the exact text we write).
 is_repo_link() {
@@ -107,7 +107,7 @@ case "$mode" in
     if [ -e "$target" ] || [ -L "$target" ]; then
       is_repo_link || is_marked_copy || refuse
     fi
-    work="$(mktemp -d "$unpacked/.ballmg_trainer.XXXXXX")" || die "cannot create a temp directory in $unpacked"
+    work="$(mktemp -d "$unpacked/.beamngl_fun.XXXXXX")" || die "cannot create a temp directory in $unpacked"
     cp -a "$mod/." "$work/"
     printf '%s\n' "$real_mod" > "$work/$marker"
     if [ -e "$target" ] || [ -L "$target" ]; then

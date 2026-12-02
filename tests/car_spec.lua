@@ -1,0 +1,139 @@
+-- Run from the repo root: luajit tests/car_spec.lua
+-- Exercises the vehicle-side extension against a fake vehicle Lua environment.
+
+local CAR_PATH = './mod/lua/vehicle/extensions/beamnglfun/car.lua'
+
+local failures = 0
+local function eq(a, b, msg) if a ~= b then error((msg or 'eq') .. ': expected ' .. tostring(b) .. ', got ' .. tostring(a), 2) end end
+local function near(a, b, msg) if math.abs(a - b) > 1e-6 then error((msg or 'near') .. ': expected ' .. b .. ', got ' .. a, 2) end end
+
+-- Subset of the game's LuaVec3 (lua/common/mathlib.lua) that car.lua uses.
+local V = {}
+V.__index = V
+local function vec3(x, y, z) return setmetatable({ x = x or 0, y = y or 0, z = z or 0 }, V) end
+V.__add = function(a, b) return vec3(a.x + b.x, a.y + b.y, a.z + b.z) end
+V.__sub = function(a, b) return vec3(a.x - b.x, a.y - b.y, a.z - b.z) end
+V.__mul = function(a, k) return vec3(a.x * k, a.y * k, a.z * k) end
+V.__div = function(a, k) return vec3(a.x / k, a.y / k, a.z / k) end
+function V:length() return math.sqrt(self.x * self.x + self.y * self.y + self.z * self.z) end
+function V:normalized() local l = self:length() + 1e-30 return vec3(self.x / l, self.y / l, self.z / l) end
+function V:cross(a) return vec3(self.y * a.z - self.z * a.y, self.z * a.x - self.x * a.z, self.x * a.y - self.y * a.x) end
+function V:z0() return vec3(self.x, self.y, 0) end
+function V:set(x, y, z) if y == nil then self.x, self.y, self.z = x.x, x.y, x.z else self.x, self.y, self.z = x, y, z end end
+function V:setScaled(k) self.x, self.y, self.z = self.x * k, self.y * k, self.z * k end
+
+local world
+
+local function install()
+  world = {
+    strength = {}, deform = {}, friction = {}, ghost = nil, accel = nil,
+    fwd = vec3(0, 1, 0), up = vec3(0, 0, 1), velocity = vec3(0, 0, 0),
+  }
+  _G.vec3 = vec3
+  _G.v = { data = {
+    beams = { [0] = { cid = 0, beamStrength = 1000, beamDeform = 50 }, [1] = { cid = 1, beamStrength = 2000, beamDeform = 80 } },
+    nodes = { [10] = { frictionCoef = 1.2, slidingFrictionCoef = 0.9 }, [11] = {} },
+  } }
+  _G.obj = {
+    setBeamStrength = function(_, cid, value) world.strength[cid] = value end,
+    setBeamDeform = function(_, cid, value) world.deform[cid] = value end,
+    setNodeFrictionSlidingCoefs = function(_, cid, f, s) world.friction[cid] = { f, s } end,
+    setGhostEnabled = function(_, enabled) world.ghost = enabled end,
+    getDirectionVector = function() return vec3(world.fwd.x, world.fwd.y, world.fwd.z) end,
+    getDirectionVectorUp = function() return vec3(world.up.x, world.up.y, world.up.z) end,
+    getVelocity = function() return vec3(world.velocity.x, world.velocity.y, world.velocity.z) end,
+    getGravity = function() return -9.81 end,
+  }
+  world.engines = { { outputTorqueState = 1 }, { outputTorqueState = 0 } }
+  _G.powertrain = { getDevicesByCategory = function() return world.engines end }
+  _G.wheels = { wheelRotators = { [0] = { nodes = { 10 }, treadNodes = { 11 } } } }
+  _G.electrics = { values = {} }
+  _G.thrusters = { applyAccel = function(linear, dt, node, angular)
+    world.accel = { linear = vec3(linear.x, linear.y, linear.z), angular = vec3(angular.x, angular.y, angular.z), dt = dt }
+  end }
+  world.storages = { fuel = { energyCapacity = 100, storedEnergy = 20 }, air = { storedEnergy = 5 } }
+  _G.energyStorage = { getStorages = function() return world.storages end }
+  return dofile(CAR_PATH)
+end
+
+local STOCK = { invincible = false, power = 1, grip = 1, ghost = false, infiniteFuel = false, fly = false, flySpeed = 30 }
+local function with(changes)
+  local s = {}
+  for k, val in pairs(STOCK) do s[k] = val end
+  for k, val in pairs(changes) do s[k] = val end
+  return s
+end
+
+local function case(name, fn)
+  local car = install()
+  local ok, err = pcall(fn, car)
+  if ok then print('PASS ' .. name) else failures = failures + 1 print('FAIL ' .. name .. ': ' .. tostring(err)) end
+end
+
+case('invincibility makes beams unbreakable and restores the jbeam values', function(car)
+  car.setState(with({ invincible = true }))
+  eq(world.strength[0], math.huge, 'strength on')
+  eq(world.deform[1], math.huge, 'deform on')
+  car.setState(with({}))
+  eq(world.strength[0], 1000, 'strength restored')
+  eq(world.deform[1], 80, 'deform restored')
+end)
+
+case('power scaling skips engines that are broken', function(car)
+  car.setState(with({ power = 3 }))
+  eq(world.engines[1].outputTorqueState, 3, 'running engine')
+  eq(world.engines[2].outputTorqueState, 0, 'broken engine')
+end)
+
+case('grip scales wheel node friction from jbeam values with defaults of 1', function(car)
+  car.setState(with({ grip = 2 }))
+  near(world.friction[10][1], 2.4, 'friction')
+  near(world.friction[10][2], 1.8, 'sliding friction')
+  near(world.friction[11][1], 2, 'default friction')
+end)
+
+case('modifiers are re-applied on the first frame after a physics reset', function(car)
+  car.setState(with({ power = 2, ghost = true }))
+  world.engines[1].outputTorqueState = 1
+  world.ghost = false
+  car.onReset()
+  car.updateGFX(1 / 60)
+  eq(world.engines[1].outputTorqueState, 2, 'power after reset')
+  eq(world.ghost, true, 'ghost after reset')
+end)
+
+case('infinite fuel refills storages that report a capacity', function(car)
+  car.setState(with({ infiniteFuel = true }))
+  car.updateGFX(1 / 60)
+  eq(world.storages.fuel.storedEnergy, 100, 'fuel')
+  eq(world.storages.air.storedEnergy, 5, 'storage without capacity untouched')
+end)
+
+case('flight hovers a level car by cancelling gravity', function(car)
+  car.setState(with({ fly = true }))
+  car.updateGFX(1 / 60)
+  car.updateGFX(1 / 60)
+  near(world.accel.linear.z, 9.81, 'vertical accel')
+  near(world.accel.angular:length(), 0, 'angular accel')
+end)
+
+case('steering right yaws clockwise and fly up climbs', function(car)
+  car.setState(with({ fly = true }))
+  electrics.values.steering_input = 1
+  car.setLift(1, 1)
+  car.updateGFX(1 / 60)
+  car.updateGFX(1 / 60)
+  if world.accel.angular.z >= 0 then error('expected clockwise (negative z) yaw accel, got ' .. world.accel.angular.z) end
+  if world.accel.linear.z <= 9.81 then error('expected climb accel above gravity, got ' .. world.accel.linear.z) end
+end)
+
+case('flight levels a rolled car back toward upright', function(car)
+  car.setState(with({ fly = true }))
+  world.up = vec3(math.sin(0.3), 0, math.cos(0.3)) -- rolled right around the forward (y) axis
+  car.updateGFX(1 / 60)
+  car.updateGFX(1 / 60)
+  -- Rolling back means rotating around -y here, so the y component of angular accel is negative.
+  if world.accel.angular.y >= 0 then error('expected leveling torque around -y, got ' .. world.accel.angular.y) end
+end)
+
+if failures > 0 then os.exit(1) end

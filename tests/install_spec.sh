@@ -8,14 +8,14 @@ if [ -z "$tmp" ] || [ ! -d "$tmp" ]; then echo "mktemp -d failed" >&2; exit 1; f
 trap 'rm -rf "${tmp:?}"' EXIT
 
 repo="$tmp/repo"
-mkdir -p "$repo/scripts" "$repo/mod/lua/ge/extensions" "$repo/mod/scripts/ballmg_trainer" "$tmp/user"
+mkdir -p "$repo/scripts" "$repo/mod/lua/ge/extensions" "$repo/mod/scripts/beamngl_fun" "$tmp/user"
 cp "$src" "$repo/scripts/install.sh"
 echo "-- fake" > "$repo/mod/lua/ge/extensions/fake.lua"
-echo "-- fake" > "$repo/mod/scripts/ballmg_trainer/modScript.lua"
+echo "-- fake" > "$repo/mod/scripts/beamngl_fun/modScript.lua"
 
 export BEAMNG_USER_DIR="$tmp/user"
 install="$repo/scripts/install.sh"
-target="$tmp/user/mods/unpacked/ballmg_trainer"
+target="$tmp/user/mods/unpacked/beamngl_fun"
 fails=0
 
 ok() { echo "PASS $1"; }
@@ -26,7 +26,7 @@ check() { # check NAME COMMAND...
 }
 
 link_ok() { [ -L "$target" ] && [ "$(readlink "$target")" = "$repo/mod" ]; }
-copy_ok() { [ -d "$target" ] && [ ! -L "$target" ] && [ -f "$target/.ballmg_trainer_copy" ] && [ -f "$target/lua/ge/extensions/fake.lua" ]; }
+copy_ok() { [ -d "$target" ] && [ ! -L "$target" ] && [ -f "$target/.beamngl_fun_copy" ] && [ -f "$target/lua/ge/extensions/fake.lua" ]; }
 refuses() { # refuses NAME ARGS...: install exits non-zero
   local name="$1"; shift
   if "$install" "$@" >/dev/null 2>&1; then bad "$name"; else ok "$name"; fi
@@ -109,7 +109,7 @@ mkdir "$target"
 echo keep > "$target/mine.txt"
 realmod="$(realpath "$repo/mod")"
 echo "$realmod" > "$tmp/marker_real"
-ln -s "$tmp/marker_real" "$target/.ballmg_trainer_copy"
+ln -s "$tmp/marker_real" "$target/.beamngl_fun_copy"
 for args in "" "--link" "--uninstall"; do
   # shellcheck disable=SC2086 # empty ARGS must expand to nothing
   refuses "symlinked marker refused (${args:-default})" $args
@@ -161,18 +161,18 @@ if BEAMNG_USER_DIR="$tmp/nope" "$install" >/dev/null 2>&1; then bad "missing use
 "$install" --zip >/dev/null 2>&1
 zip_ok() {
   local list
-  list="$(unzip -Z1 "$repo/dist/ballmg_trainer.zip")" || return 1
-  echo "$list" | grep -qx 'lua/ge/extensions/fake.lua' && echo "$list" | grep -qx 'scripts/ballmg_trainer/modScript.lua' && ! echo "$list" | grep -q '^mod/'
+  list="$(unzip -Z1 "$repo/dist/beamngl_fun.zip")" || return 1
+  echo "$list" | grep -qx 'lua/ge/extensions/fake.lua' && echo "$list" | grep -qx 'scripts/beamngl_fun/modScript.lua' && ! echo "$list" | grep -q '^mod/'
 }
 check "--zip has lua/ at top level" zip_ok
 
 # a failing zip keeps the previous archive byte-identical
-cp "$repo/dist/ballmg_trainer.zip" "$tmp/prev.zip"
+cp "$repo/dist/beamngl_fun.zip" "$tmp/prev.zip"
 printf '#!/bin/sh\nexit 1\n' > "$shim/zip"
 chmod +x "$shim/zip"
 if PATH="$shim:$PATH" "$install" --zip >/dev/null 2>&1; then bad "failing zip exits non-zero"; else ok "failing zip exits non-zero"; fi
-check "failing zip keeps previous archive" cmp "$repo/dist/ballmg_trainer.zip" "$tmp/prev.zip"
-check "failing zip leaves no temp files" test "$(ls -A "$repo/dist")" = "ballmg_trainer.zip"
+check "failing zip keeps previous archive" cmp "$repo/dist/beamngl_fun.zip" "$tmp/prev.zip"
+check "failing zip leaves no temp files" test "$(ls -A "$repo/dist")" = "beamngl_fun.zip"
 
 # --zip refuses a dist symlink or a dist file
 rm -rf "${repo:?}/dist"

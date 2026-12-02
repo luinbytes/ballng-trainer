@@ -1,0 +1,7 @@
+{
+  "bindings":[
+    {"control":"shift f1", "action":"beamnglfun_toggleMenu"},
+    {"control":"pageup", "action":"beamnglfun_flyUp"},
+    {"control":"pagedown", "action":"beamnglfun_flyDown"}
+  ]
+}

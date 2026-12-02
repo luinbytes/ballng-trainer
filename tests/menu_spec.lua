@@ -1,250 +1,211 @@
 -- Run from the repo root: luajit tests/menu_spec.lua
-package.path = './?.lua;./mod/lua/?.lua;' .. package.path
+package.path = './?.lua;' .. package.path
 
 local mock = require('tests.mock_imgui')
+local game = require('tests.game_stub')
 
-local logs = {}
-_G.log = function(level, tag, msg) logs[#logs + 1] = { level = level, tag = tag, msg = msg } end
+local MENU_PATH = './mod/lua/ge/extensions/beamnglfun/menu.lua'
+local TABS = { 'Car', 'World', 'Spawn', 'Keys' }
 
 local failures = 0
 local function case(name, fn)
   mock.install()
-  logs = {}
+  game.install()
   local ok, err = pcall(fn)
   if ok then print('PASS ' .. name) else failures = failures + 1 print('FAIL ' .. name .. ': ' .. tostring(err)) end
 end
 local function eq(a, b, msg) if a ~= b then error((msg or 'eq') .. ': expected ' .. tostring(b) .. ', got ' .. tostring(a), 2) end end
+local function near(a, b, msg) if math.abs(a - b) > 1e-6 then error((msg or 'near') .. ': expected ' .. b .. ', got ' .. a, 2) end end
 local function balanced() local ok, what = mock.balanced() if not ok then error('unbalanced ' .. what, 2) end end
-local function readFile(path) local f = assert(io.open(path, 'rb')) local s = f:read('*a') f:close() return s end
-local function sawText(s)
-  for _, c in ipairs(mock.calls) do if c.name == 'Text' and c.args[1] == s then return true end end
-  return false
+
+-- Fresh menu per case so module state never leaks between cases.
+local function openMenu()
+  local menu = dofile(MENU_PATH)
+  menu.toggle()
+  return menu
 end
 
--- Fresh extension per case so state never leaks between cases.
-local function freshExt()
-  package.loaded['ballmgTrainer'] = nil
-  return dofile('./mod/lua/ge/extensions/ballmgTrainer.lua')
+local function frame(menu, tab, dtSim)
+  mock.scriptLabel('BeginTabItem', tab, true)
+  menu.onUpdate(1 / 60, dtSim or 1 / 60)
 end
-local menu = require('ge/extensions/ballmg/menu')
 
-case('extension starts closed and draws nothing', function()
-  local ext = freshExt()
-  eq(ext.state.open, false)
-  ext.onUpdate()
-  eq(#mock.calls, 0, 'imgui calls')
-end)
+-- Evaluates the state table that pushCarState serialized into the last queued command.
+local function lastPushedState(veh)
+  local cmd = veh.queued[#veh.queued]
+  assert(cmd, 'no command queued on vehicle ' .. veh.id)
+  local literal = cmd:match('setState%((.*)%)$')
+  assert(literal, 'last command is not a setState call: ' .. cmd)
+  return loadstring('return ' .. literal)()
+end
 
-case('toggle opens then closes; open/close work', function()
-  local ext = freshExt()
-  ext.toggle() eq(ext.state.open, true)
-  ext.onUpdate()
-  assert(mock.counts.Begin == 1, 'window drawn while open')
-  ext.toggle() eq(ext.state.open, false)
-  ext.open() eq(ext.state.open, true)
-  ext.close() eq(ext.state.open, false)
-end)
-
-for _, p in ipairs({ { 'vehicle', 'Vehicle' }, { 'world', 'World' }, { 'settings', 'Settings' } }) do
-  case('page ' .. p[1] .. ' draws balanced', function()
-    local s = menu.defaults()
-    s.open, s.page = true, p[1]
-    menu.draw(s)
+case('every tab draws with balanced scopes and only known imgui calls', function()
+  local menu = openMenu()
+  for _, tab in ipairs(TABS) do
+    mock.reset()
+    frame(menu, tab)
     balanced()
-    eq(mock.counts.Begin, 1) eq(mock.counts.End, 1)
-    assert(sawText(p[2]), 'header ' .. p[2])
-  end)
-end
-
-case('toggle change lands in state', function()
-  local s = menu.defaults()
-  s.open = true
-  mock.script('Checkbox', mock.flip)
-  menu.draw(s)
-  eq(s.vehicle.freezeDamage, true)
-  eq(s.vehicle.infiniteFuel, false)
-end)
-
-case('slider change lands in state', function()
-  local s = menu.defaults()
-  s.open, s.page = true, 'world'
-  mock.script('SliderFloat', mock.setTo(18.5))
-  menu.draw(s)
-  eq(s.world.timeOfDay, 18.5)
-end)
-
-case('Reset to defaults restores values', function()
-  local s = menu.defaults()
-  s.open, s.page = true, 'settings'
-  s.vehicle.enginePower, s.world.weather, s.settings.showOnStartup = 2.5, 'Rain', true
-  mock.script('Button', true)
-  menu.draw(s)
-  local d = menu.defaults()
-  eq(s.vehicle.enginePower, d.vehicle.enginePower)
-  eq(s.world.weather, d.world.weather)
-  eq(s.settings.showOnStartup, d.settings.showOnStartup)
-  eq(s.page, 'settings', 'page kept')
-  eq(s.open, true, 'still open')
-  balanced()
-end)
-
-case('draw error is caught, logged once, closes menu', function()
-  local ext = freshExt()
-  ext.open()
-  mock.script('Text', function() error('boom') end)
-  ext.onUpdate()
-  eq(ext.state.open, false)
-  eq(#logs, 1, 'log count')
-  eq(logs[1].level, 'E')
-  assert(logs[1].msg:find('boom'), 'message names the error')
-  balanced()
-  local calls = #mock.calls
-  ext.onUpdate()
-  eq(#logs, 1, 'no log spam')
-  eq(#mock.calls, calls, 'no further drawing')
-end)
-
--- Error injected through the real extension entry point: one log, menu closed, every scope closed.
-local function injectedErrorCase(name, setup)
-  case(name, function()
-    local ext = freshExt()
-    ext.open()
-    setup(ext)
-    ext.onUpdate()
-    eq(ext.state.open, false, 'menu closed')
-    eq(#logs, 1, 'log count')
-    assert(logs[1].msg:find('boom'), 'message names the error')
-    balanced()
-    ext.onUpdate()
-    eq(#logs, 1, 'no log spam')
-  end)
-end
-local function boom() error('boom') end
-
-injectedErrorCase('error in sidebar Selectable1 leaves imgui balanced', function()
-  mock.script('Selectable1', boom)
-end)
-
-injectedErrorCase('error in a Checkbox inside a card leaves imgui balanced', function()
-  mock.script('Checkbox', boom)
-end)
-
-injectedErrorCase('error drawing the card background leaves imgui balanced', function()
-  mock.script('ImDrawList_AddRectFilled', boom)
-end)
-
-injectedErrorCase('error inside an open combo leaves imgui balanced', function(ext)
-  ext.state.page = 'world'
-  mock.script('BeginCombo', true)
-  for _ = 1, 3 do mock.script('Selectable1', false) end  -- the three sidebar rows
-  mock.script('Selectable1', boom)                        -- first combo option
-end)
-
--- Strict JSON decoder (no JSON library ships with plain luajit); errors on malformed input.
-local function decode(src, path)
-  local i = 1
-  local function ws() i = src:find('[^ \t\r\n]', i) or #src + 1 end
-  local function fail(m) error(path .. ': ' .. m .. ' at ' .. i, 0) end
-  local value
-  local function str()
-    local j = src:find('"', i + 1, true)
-    while j and src:sub(j - 1, j - 1) == '\\' do j = src:find('"', j + 1, true) end
-    if not j then fail('unterminated string') end
-    local s = src:sub(i + 1, j - 1):gsub('\\(.)', '%1')
-    i = j + 1
-    return s
+    eq(mock.counts.EndTabItem, 1, tab .. ' EndTabItem calls')
   end
-  local function seq(close, item)
-    i = i + 1 ws()
-    if src:sub(i, i) == close then i = i + 1 return end
-    while true do
-      item() ws()
-      local c = src:sub(i, i) i = i + 1
-      if c == close then return end
-      if c ~= ',' then fail('expected , or ' .. close) end
-      ws()
+end)
+
+case('closed menu draws nothing', function()
+  local menu = dofile(MENU_PATH)
+  menu.onUpdate(1 / 60, 1 / 60)
+  eq(mock.counts.Begin, nil, 'Begin calls')
+end)
+
+case('checking Invincible pushes the state to the player vehicle', function()
+  local menu = openMenu()
+  mock.scriptLabel('Checkbox', 'Invincible', mock.flip)
+  frame(menu, 'Car')
+  local state = lastPushedState(game.player)
+  eq(state.invincible, true, 'invincible')
+  eq(state.power, 1, 'power untouched')
+end)
+
+case('modifiers move to the new vehicle on switch and the old one goes back to stock', function()
+  local menu = openMenu()
+  local other = game.addVehicle(2)
+  mock.scriptLabel('Checkbox', 'Ghost (no collisions)', mock.flip)
+  frame(menu, 'Car')
+  local old = game.player
+  game.switchPlayer(2)
+  menu.onVehicleSwitched(1, 2, 0)
+  eq(lastPushedState(old).ghost, false, 'old vehicle ghost')
+  eq(lastPushedState(other).ghost, true, 'new vehicle ghost')
+end)
+
+case('switching with stock modifiers queues nothing', function()
+  local menu = openMenu()
+  local other = game.addVehicle(2)
+  menu.onVehicleSwitched(1, 2, 0)
+  eq(#game.player.queued + #other.queued, 0, 'queued commands')
+end)
+
+case('teleport all places others on a ring facing the player', function()
+  local menu = openMenu()
+  for id = 2, 5 do game.addVehicle(id) end
+  game.player.pos = { x = 100, y = 50, z = 10 }
+  mock.scriptLabel('Button', 'Teleport all to me', true)
+  frame(menu, 'World')
+  local placed = 0
+  for _, entry in ipairs(game.log) do
+    if entry.name == 'safeTeleport' then
+      placed = placed + 1
+      local veh, pos, rot, _, _, removeTraffic = unpack(entry.args, 1, 6)
+      local offset = pos - vec3(game.player.pos)
+      if offset:length() < 10 - 1e-6 then error('vehicle ' .. veh.id .. ' closer than the minimum radius') end
+      near(rot.dir:dot(offset:normalized()), -1, 'vehicle ' .. veh.id .. ' faces the player')
+      eq(removeTraffic, false, 'traffic is not cleared')
     end
   end
-  function value()
-    ws()
-    local c = src:sub(i, i)
-    if c == '{' then
-      local t = {}
-      seq('}', function()
-        if src:sub(i, i) ~= '"' then fail('expected key') end
-        local k = str() ws()
-        if src:sub(i, i) ~= ':' then fail('expected :') end
-        i = i + 1
-        t[k] = value()
-      end)
-      return t
-    elseif c == '[' then
-      local t = {}
-      seq(']', function() t[#t + 1] = value() end)
-      return t
-    elseif c == '"' then return str()
-    elseif c == 't' or c == 'f' or c == 'n' then
-      for _, w in ipairs({ { 'true', true }, { 'false', false }, { 'null', nil } }) do
-        if src:sub(i, i + #w[1] - 1) == w[1] then i = i + #w[1] return w[2] end
-      end
-      fail('bad literal')
-    else
-      -- JSON number: -?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?
-      local j = i
-      local int = src:match('^%-?0', j) or src:match('^%-?[1-9]%d*', j)
-      if not int then fail('bad number') end
-      j = j + #int
-      local frac = src:match('^%.%d+', j)
-      if frac then j = j + #frac end
-      local exp = src:match('^[eE][+-]?%d+', j)
-      if exp then j = j + #exp end
-      local n = tonumber(src:sub(i, j - 1))
-      i = j
-      return n
-    end
-  end
-  local v = value() ws()
-  if i <= #src then fail('trailing data') end
-  return v
-end
-
-local function parse(path) return decode(readFile(path), path) end
-
-case('JSON decoder accepts valid numbers and rejects invalid ones', function()
-  local function rejects(src) assert(not pcall(decode, src, 'x'), 'accepted ' .. src) end
-  for _, ok in ipairs({ '0', '-0', '12', '-1.5', '1e5', '1E+5', '-1.25e-3' }) do
-    eq(decode(ok, 'x'), tonumber(ok), ok)
-  end
-  eq(decode('[true,false]', 'x')[2], false)
-  for _, bad in ipairs({ '+1', '01', '1.', '.5', '-', '1e', '1e+', '--1', '0x10', 'truex', 'nan', 'Infinity' }) do
-    rejects(bad)
-  end
+  eq(placed, 4, 'teleported vehicles')
 end)
 
-case('action and binding JSON parse; onDown names a real export', function()
-  local action = parse('mod/lua/ge/extensions/core/input/actions/ballmgTrainer.json').ballmgTrainer_toggle
-  assert(action, 'ballmgTrainer_toggle action')
-  eq(action.ctx, 'tlua')
-  for _, k in ipairs({ 'title', 'desc' }) do
-    assert(type(action[k]) == 'string' and action[k] ~= '', k .. ' is a non-empty string')
+case('AI chase targets the player on every other vehicle', function()
+  local menu = openMenu()
+  local other = game.addVehicle(2)
+  mock.scriptLabel('Button', 'AI: chase me', true)
+  frame(menu, 'World')
+  eq(other.queued[1], 'ai.setMode("chase") ai.setTargetObjectID(1)', 'queued AI command')
+  eq(#game.player.queued, 0, 'player AI untouched')
+end)
+
+case('time of day hours map to the engine fraction where 0 is noon', function()
+  local menu = openMenu()
+  mock.scriptLabel('Button', 'Midnight', true)
+  frame(menu, 'World')
+  near(game.timeOfDay.time, 0.5, 'midnight')
+  mock.scriptLabel('Button', 'Noon', true)
+  frame(menu, 'World')
+  near(game.timeOfDay.time, 0, 'noon')
+end)
+
+case('spawn list filters models and a config click spawns it', function()
+  local menu = openMenu()
+  mock.script('InputText', function(_, buffer) ffi.copy(buffer, 'etk') return true end)
+  frame(menu, 'Spawn')
+  mock.reset()
+  frame(menu, 'Spawn')
+  local listed = {}
+  for _, c in ipairs(mock.calls) do if c.name == 'Selectable1' then listed[#listed + 1] = c.args[1] end end
+  eq(#listed, 1, 'filtered model rows')
+  eq(listed[1], 'ETK 800 Series##etk800', 'model row label')
+  mock.scriptLabel('Selectable1', 'ETK 800 Series##etk800', true)
+  frame(menu, 'Spawn')
+  mock.scriptLabel('Selectable1', 'D10##d10', true)
+  frame(menu, 'Spawn')
+  local spawned = game.find('spawnNewVehicle')
+  assert(spawned, 'spawnNewVehicle was not called')
+  eq(spawned.args[1], 'etk800', 'spawned model')
+  eq(spawned.args[2].config, 'd10', 'spawned config')
+end)
+
+case('Change captures the next key with modifiers and saves only that binding', function()
+  local menu = openMenu()
+  mock.scriptLabel('Button', 'Change##beamnglfun_toggleMenu', true)
+  frame(menu, 'Keys')
+  mock.press('Key_F12', { KeyCtrl = true, KeyShift = true })
+  frame(menu, 'Keys')
+  local saved = game.find('saveBindingsToDisk')
+  assert(saved, 'bindings were not saved')
+  local byAction = {}
+  for _, b in ipairs(saved.args[1].bindings) do
+    byAction[b.action] = byAction[b.action] or {}
+    table.insert(byAction[b.action], b.control)
   end
-  local fn = action.onDown:match('^extensions%.ballmgTrainer%.(%w+)%(%)$')
-  assert(fn, 'onDown shape: ' .. action.onDown)
-  eq(type(freshExt()[fn]), 'function', 'extension exports ' .. fn)
-  local map = parse('mod/settings/inputmaps/keyboard_ballmgTrainer.json')
-  eq(map.bindings[1].action, 'ballmgTrainer_toggle')
-  eq(map.bindings[1].control, 'f6')
+  eq(#byAction.beamnglfun_toggleMenu, 1, 'toggle bindings')
+  eq(byAction.beamnglfun_toggleMenu[1], 'ctrl shift f12', 'new control')
+  eq(byAction.parkingbrake[1], 'space', 'unrelated binding kept')
+  eq(byAction.beamnglfun_flyUp[1], 'pageup', 'other mod binding kept')
+  eq(game.keyboard.bindings[1].control, 'shift f1', 'live bindings are not mutated')
 end)
 
-case('modScript sets manual unload then loads ballmgTrainer', function()
-  local order = {}
-  _G.setExtensionUnloadMode = function(...) order[#order + 1] = { 'mode', ... } end
-  _G.extensions = { load = function(...) order[#order + 1] = { 'load', ... } end }
-  dofile('./mod/scripts/ballmg_trainer/modScript.lua')
-  eq(#order, 2)
-  eq(order[1][1], 'mode') eq(order[1][2], 'ballmgTrainer') eq(order[1][3], 'manual')
-  eq(order[2][1], 'load') eq(order[2][2], 'ballmgTrainer')
+case('Escape cancels a key capture without saving', function()
+  local menu = openMenu()
+  mock.scriptLabel('Button', 'Change##beamnglfun_flyUp', true)
+  frame(menu, 'Keys')
+  mock.press('Key_Escape')
+  frame(menu, 'Keys')
+  eq(game.find('saveBindingsToDisk'), nil, 'save call')
 end)
 
-if failures > 0 then print(failures .. ' failed') os.exit(1) end
-print('all passed')
+case('a draw error closes the menu, logs once, and keeps scopes balanced', function()
+  local menu = openMenu()
+  local errors = 0
+  _G.log = function(level) if level == 'E' then errors = errors + 1 end end
+  core_vehicles.removeAllExceptCurrent = nil
+  mock.scriptLabel('Button', 'Delete', true)
+  frame(menu, 'World')
+  balanced()
+  eq(errors, 1, 'logged errors')
+  mock.reset()
+  frame(menu, 'World')
+  eq(mock.counts.Begin, nil, 'Begin calls after closing')
+  eq(errors, 1, 'logged errors after the next frame')
+end)
+
+case('0-100 timer measures from standstill to 100 km/h', function()
+  local menu = dofile(MENU_PATH)
+  local dt = 0.1
+  local accel = 10 -- m/s^2, reaches 100 km/h after about 2.78 s
+  local speed = 0
+  for _ = 1, 40 do
+    game.player.vel = { x = speed, y = 0, z = 0 }
+    menu.onUpdate(dt, dt)
+    speed = speed + accel * dt
+  end
+  menu.toggle()
+  frame(menu, 'Car')
+  local info
+  for _, c in ipairs(mock.calls) do
+    if c.name == 'TextUnformatted' and c.args[1]:find('0%-100') then info = c.args[1] end
+  end
+  assert(info, 'info line not drawn')
+  local seconds = tonumber(info:match('0%-100 ([%d.]+) s'))
+  assert(seconds, 'no 0-100 time in: ' .. info)
+  if seconds < 2.7 or seconds > 2.9 then error('0-100 time out of range: ' .. seconds) end
+end)
+
+if failures > 0 then os.exit(1) end

@@ -1,0 +1,5 @@
+{
+"beamnglfun_toggleMenu":{"cat":"gameplay", "order": 900, "ctx": "tlua", "onDown": "beamnglfun_menu.toggle()", "title": "beam.ng(l) fun: toggle menu", "desc": "Show or hide the beam.ng(l) fun mod menu"},
+"beamnglfun_flyUp"     :{"cat":"vehicle", "order": 900, "ctx": "vlua", "onChange": "if beamnglfun_car then beamnglfun_car.setLift(1, VALUE) end", "title": "beam.ng(l) fun: fly up", "desc": "Climb while fly mode is on"},
+"beamnglfun_flyDown"   :{"cat":"vehicle", "order": 901, "ctx": "vlua", "onChange": "if beamnglfun_car then beamnglfun_car.setLift(-1, VALUE) end", "title": "beam.ng(l) fun: fly down", "desc": "Descend while fly mode is on"}
+}

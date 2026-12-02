@@ -1,97 +1,88 @@
--- Recording mock of BeamNG's `ui_imgui` for running arc.lua under plain luajit.
+-- Recording mock of BeamNG's `ui_imgui` for running the menu under plain luajit.
 --
 --   local mock = require('tests.mock_imgui')   -- needs package.path to include './?.lua'
---   mock.install()          -- sets _G.ui_imgui (and _G.bit if missing)
---   mock.reset()            -- clears counts, calls and scripted results
---   mock.counts             -- { [fnName] = n }; every call increments counts[fnName].
---                           -- PushStyleColor/PushStyleVar count calls; PopStyleColor/PopStyleVar
---                           -- add their `count` argument (default 1), so
---                           -- counts.PushStyleColor == counts.PopStyleColor means balanced.
+--   mock.install()          -- sets _G.ui_imgui
+--   mock.reset()            -- clears counts, calls, scripted results, and pressed keys
+--   mock.counts             -- { [fnName] = n }; every call increments counts[fnName]
 --   mock.calls              -- ordered list of { name = fnName, args = {...} }
 --   mock.script(fnName, result)
 --       Queue the return value for the NEXT call of fnName (FIFO, one value per call).
 --       `result` is a plain value, or a function(...) -> value that receives the call's
 --       arguments and may mutate imgui pointers (ptr[0] = ...). Unscripted calls fall back to
---       the default in `defaults` below (false for widgets, true for Begin/BeginChild1).
+--       the defaults below (false for widgets, true for Begin/BeginChild1/BeginTabBar).
+--   mock.scriptLabel(fnName, label, result)
+--       Like mock.script, but only for the next call whose first argument equals `label`.
 --   mock.flip(label, ptr)   -- ready-made script function: flips ptr[0], returns true (changed)
 --   mock.setTo(v)           -- ready-made script function: sets ptr[0] = v, returns true
---   mock.balanced()         -- true when every End*/Pop*/ChannelsMerge matched the most recently
---                           -- opened scope of its kind in proper nesting order and nothing is left
---                           -- open; otherwise false plus a reason (the first violation, or what is
---                           -- still open). Scopes: window, child, group, combo, id, channels as a
---                           -- nested stack; style color and style var as counted stacks.
---                           -- Begin/BeginChild1 always open a scope; BeginCombo only when it
---                           -- returns true.
+--   mock.press(keyName, modifiers)
+--       Makes IsKeyPressed(ui_imgui[keyName]) return true until mock.reset(); `modifiers` is an
+--       optional { KeyCtrl = true, KeyShift = true, KeyAlt = true } returned by GetIO().
+--   mock.balanced()         -- true when every End* matched the most recently opened scope of its
+--                           -- kind and nothing is left open; otherwise false plus a reason.
+--                           -- Begin, BeginChild1, and BeginTabBar always open a scope;
+--                           -- BeginTabItem only when it returns true.
 --
 -- Any ui_imgui member that is not defined here raises an error, so a typo'd or nonexistent
--- API name in arc.lua fails the test instead of silently returning nil.
+-- API name in the menu fails the test instead of silently returning nil.
 
-local mock = { counts = {}, calls = {}, queue = {} }
+local ffi = require('ffi')
+
+local mock = { counts = {}, calls = {}, queue = {}, labelQueue = {} }
 
 local function vec2(x, y) return { x = x or 0, y = y or 0 } end
-local function vec4(x, y, z, w) return { x = x, y = y, z = z, w = w } end
+
+local pressed, io = {}, {}
 
 -- Return values when nothing is scripted. Value or function(...).
 local defaults = {
-  Begin = true, BeginChild1 = true, BeginCombo = false,
-  GetCursorScreenPos = function() return vec2(0, 0) end,
-  GetItemRectMax = function() return vec2(100, 50) end,
+  Begin = true, BeginChild1 = true, BeginTabBar = true, BeginTabItem = false,
   GetContentRegionAvail = function() return vec2(400, 300) end,
-  CalcTextSize = function(s) return vec2(#s * 7, 14) end,
-  GetCursorPosX = 0, GetCursorPosY = 0, GetFrameHeight = 22, GetTextLineHeight = 14,
-  GetWindowDrawList = function() return {} end,
-  GetColorU322 = 0xff000000,
+  GetIO = function() return io end,
+  IsKeyPressed = function(key) return pressed[key] == true end,
   ImVec2 = function(x, y) return vec2(x, y) end,
-  ImVec4 = function(x, y, z, w) return vec4(x, y, z, w) end,
   BoolPtr = function(v) return { [0] = v } end,
   FloatPtr = function(v) return { [0] = v } end,
+  ArrayChar = function(len, value)
+    local buffer = ffi.new('char[?]', len)
+    ffi.copy(buffer, value or '')
+    return buffer
+  end,
 }
 
--- Functions that exist in the mock. Value in the table = default result (see above), or false.
+-- Functions that exist in the mock (all verified in lua/common/extensions/ui/imgui_luaintf.lua).
 local functions = {
-  'Begin', 'End', 'BeginChild1', 'EndChild', 'BeginGroup', 'EndGroup', 'BeginCombo', 'EndCombo',
-  'PushStyleColor2', 'PopStyleColor', 'PushStyleVar1', 'PushStyleVar2', 'PopStyleVar',
-  'PushID1', 'PopID', 'SetNextWindowSize', 'SetNextItemWidth', 'SameLine', 'Spacing', 'Dummy',
-  'Separator', 'Indent', 'Unindent', 'AlignTextToFramePadding', 'Text', 'TextColored',
-  'Checkbox', 'SliderFloat', 'Selectable1', 'Button',
-  'GetCursorPosX', 'GetCursorPosY', 'SetCursorPos', 'SetCursorPosY', 'GetCursorScreenPos', 'GetItemRectMax',
-  'GetContentRegionAvail', 'CalcTextSize', 'GetFrameHeight', 'GetTextLineHeight',
-  'GetWindowDrawList', 'GetColorU322',
-  'ImDrawList_ChannelsSplit', 'ImDrawList_ChannelsSetCurrent', 'ImDrawList_ChannelsMerge',
-  'ImDrawList_AddRectFilled', 'ImDrawList_AddRect',
-  'ImVec2', 'ImVec4', 'BoolPtr', 'FloatPtr',
+  'Begin', 'End', 'BeginChild1', 'EndChild', 'BeginTabBar', 'EndTabBar', 'BeginTabItem', 'EndTabItem',
+  'SetNextWindowSize', 'SameLine', 'Separator', 'TextUnformatted',
+  'Button', 'Checkbox', 'SliderFloat', 'Selectable1', 'InputText',
+  'IsItemDeactivatedAfterEdit', 'IsKeyPressed', 'GetIO', 'GetContentRegionAvail',
+  'ImVec2', 'BoolPtr', 'FloatPtr', 'ArrayChar',
 }
 
--- Enum constants arc.lua may read (any distinct number is fine).
-local enums = {
-  'Col_Text', 'Col_TextDisabled', 'Col_WindowBg', 'Col_ChildBg', 'Col_PopupBg', 'Col_Border',
-  'Col_FrameBg', 'Col_FrameBgHovered', 'Col_FrameBgActive', 'Col_TitleBg', 'Col_TitleBgActive',
-  'Col_TitleBgCollapsed', 'Col_Button', 'Col_ButtonHovered', 'Col_ButtonActive', 'Col_Header',
-  'Col_HeaderHovered', 'Col_HeaderActive', 'Col_CheckMark', 'Col_SliderGrab',
-  'Col_SliderGrabActive', 'Col_Separator', 'Col_ScrollbarBg', 'Col_ScrollbarGrab',
-  'Col_ScrollbarGrabHovered', 'Col_ScrollbarGrabActive',
-  'StyleVar_WindowRounding', 'StyleVar_ChildRounding', 'StyleVar_PopupRounding',
-  'StyleVar_FrameRounding', 'StyleVar_GrabRounding', 'StyleVar_ScrollbarRounding',
-  'StyleVar_WindowBorderSize', 'StyleVar_ChildBorderSize', 'StyleVar_FrameBorderSize',
-  'StyleVar_WindowPadding', 'StyleVar_FramePadding', 'StyleVar_ItemSpacing',
-  'WindowFlags_NoCollapse', 'WindowFlags_NoScrollbar', 'WindowFlags_NoScrollWithMouse',
-  'Cond_FirstUseEver',
-}
+-- Enum constants the menu may read (any distinct number is fine).
+local enums = { 'Cond_FirstUseEver' }
+for code = string.byte('A'), string.byte('Z') do enums[#enums + 1] = 'Key_' .. string.char(code) end
+for digit = 0, 9 do
+  enums[#enums + 1] = 'Key_' .. digit
+  enums[#enums + 1] = 'Key_Keypad' .. digit
+end
+for number = 1, 12 do enums[#enums + 1] = 'Key_F' .. number end
+for _, name in ipairs({ 'PageUp', 'PageDown', 'Home', 'End', 'Insert', 'Delete', 'UpArrow', 'DownArrow',
+  'LeftArrow', 'RightArrow', 'Space', 'Tab', 'Backspace', 'Enter', 'Escape', 'Comma', 'Period', 'Slash',
+  'GraveAccent', 'LeftBracket', 'RightBracket', 'KeypadAdd', 'KeypadSubtract', 'KeypadDivide',
+  'KeypadDecimal' }) do
+  enums[#enums + 1] = 'Key_' .. name
+end
 
 -- Scope tracking. Openers push a kind; closers must match the top of the stack.
-local openers = { Begin = 'window', BeginChild1 = 'child', BeginGroup = 'group', BeginCombo = 'combo',
-  PushID1 = 'id', ImDrawList_ChannelsSplit = 'channels' }
-local closers = { End = 'window', EndChild = 'child', EndGroup = 'group', EndCombo = 'combo',
-  PopID = 'id', ImDrawList_ChannelsMerge = 'channels' }
-local styleOf = { PushStyleColor2 = 'color', PushStyleVar1 = 'var', PushStyleVar2 = 'var',
-  PopStyleColor = 'color', PopStyleVar = 'var' }
+local openers = { Begin = 'window', BeginChild1 = 'child', BeginTabBar = 'tabbar', BeginTabItem = 'tabitem' }
+local closers = { End = 'window', EndChild = 'child', EndTabBar = 'tabbar', EndTabItem = 'tabitem' }
 
 local function violate(msg) if not mock.violation then mock.violation = msg end end
 
-local function track(name, args, result)
+local function track(name, result)
   local kind = openers[name]
   if kind then
-    if name ~= 'BeginCombo' or result then mock.stack[#mock.stack + 1] = kind end
+    if name ~= 'BeginTabItem' or result then mock.stack[#mock.stack + 1] = kind end
     return
   end
   kind = closers[name]
@@ -99,16 +90,6 @@ local function track(name, args, result)
     local top = mock.stack[#mock.stack]
     if top == kind then mock.stack[#mock.stack] = nil
     else violate(name .. ' while ' .. (top and ('innermost open scope is ' .. top) or 'no scope is open')) end
-    return
-  end
-  kind = styleOf[name]
-  if kind then
-    if name:sub(1, 3) == 'Pus' then mock.style[kind] = mock.style[kind] + 1
-    else
-      local n = args[1] or 1
-      if n > mock.style[kind] then violate(name .. '(' .. n .. ') with only ' .. mock.style[kind] .. ' pushed') end
-      mock.style[kind] = math.max(0, mock.style[kind] - n)
-    end
   end
 end
 
@@ -119,32 +100,46 @@ local function make(name)
     local args = { ... }
     mock.counts[name] = (mock.counts[name] or 0) + 1
     mock.calls[#mock.calls + 1] = { name = name, args = args }
-    if name == 'PopStyleColor' or name == 'PopStyleVar' then
-      -- Count popped items, not calls: PopStyleColor(n) pops n.
-      mock.counts[name] = mock.counts[name] - 1 + (args[1] or 1)
-    end
-    local q = mock.queue[name]
     local r
-    if q and #q > 0 then r = table.remove(q, 1) else r = defaults[name] end
+    local byLabel = mock.labelQueue[name] and mock.labelQueue[name][args[1]]
+    local q = mock.queue[name]
+    if byLabel and #byLabel > 0 then r = table.remove(byLabel, 1)
+    elseif q and #q > 0 then r = table.remove(q, 1)
+    else r = defaults[name] end
     if type(r) == 'function' then r = r(...) end
-    track(name, args, r)
+    if r == nil and defaults[name] == nil then r = false end
+    track(name, r)
     return r
   end
 end
 
 for _, n in ipairs(functions) do api[n] = make(n) end
-api.PopStyleColor, api.PopStyleVar = make('PopStyleColor'), make('PopStyleVar')
-for i, n in ipairs(enums) do api[n] = i end
+for i, n in ipairs(enums) do api[n] = 1000 + i end
 
 function mock.reset()
-  mock.counts, mock.calls, mock.queue = {}, {}, {}
-  mock.stack, mock.violation, mock.style = {}, nil, { color = 0, var = 0 }
+  mock.counts, mock.calls, mock.queue, mock.labelQueue = {}, {}, {}, {}
+  mock.stack, mock.violation = {}, nil
+  pressed, io = {}, {}
 end
 
 function mock.script(name, result)
   assert(rawget(api, name), 'mock.script: unknown function ' .. tostring(name))
   mock.queue[name] = mock.queue[name] or {}
   table.insert(mock.queue[name], result)
+end
+
+function mock.scriptLabel(name, label, result)
+  assert(rawget(api, name), 'mock.scriptLabel: unknown function ' .. tostring(name))
+  mock.labelQueue[name] = mock.labelQueue[name] or {}
+  mock.labelQueue[name][label] = mock.labelQueue[name][label] or {}
+  table.insert(mock.labelQueue[name][label], result)
+end
+
+function mock.press(keyName, modifiers)
+  local key = api[keyName]
+  assert(key, 'mock.press: unknown key ' .. tostring(keyName))
+  pressed[key] = true
+  io = modifiers or {}
 end
 
 function mock.flip(_, ptr) ptr[0] = not ptr[0] return true end
@@ -154,14 +149,11 @@ function mock.setTo(v) return function(_, ptr) ptr[0] = v return true end end
 function mock.balanced()
   if mock.violation then return false, mock.violation end
   if #mock.stack > 0 then return false, 'still open: ' .. table.concat(mock.stack, ', ') end
-  if mock.style.color ~= 0 then return false, mock.style.color .. ' style colors still pushed' end
-  if mock.style.var ~= 0 then return false, mock.style.var .. ' style vars still pushed' end
   return true
 end
 
 function mock.install()
   mock.reset()
-  _G.bit = _G.bit or require('bit')
   _G.ui_imgui = setmetatable({}, {
     __index = function(_, k)
       local v = api[k]
