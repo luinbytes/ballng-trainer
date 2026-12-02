@@ -12,7 +12,7 @@ die() {
   exit 1
 }
 
-mode=link
+mode="link"
 case "${1:-}" in
   "") ;;
   --copy) mode=copy ;;

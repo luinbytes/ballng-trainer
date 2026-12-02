@@ -2,7 +2,7 @@
 # Run every tests/*_spec.lua (luajit) and tests/*_spec.sh (bash) from the repo root.
 set -uo pipefail
 
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
+cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
 
 total=0
 failed=0
@@ -17,6 +17,7 @@ for spec in tests/*_spec.lua tests/*_spec.sh; do
     echo "PASS $spec"
   else
     echo "FAIL $spec"
+    # shellcheck disable=SC2001 # sed prefixes each line of multi-line output; parameter expansion can't
     echo "$output" | sed 's/^/    /'
     failed=$((failed + 1))
   fi
