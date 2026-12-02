@@ -472,14 +472,26 @@ local function row(label, ctrlW, drawControl, clickableLabel)
   local x0 = im.GetCursorPosX()
   local right = x0 + arc.availWidth()
   local text = shown(label)
+  local id = '##' .. label
   item(rowNeed(label, ctrlW))
   local labelEnd = x0 + textWidth(text) + arc.theme.itemGap
   ctrlW = ctrlW or math.max(1, right - labelEnd)
   im.AlignTextToFramePadding()
   im.TextUnformatted(text)
-  local labelClicked = clickableLabel and im.IsItemClicked()
+  local labelClicked = false
+  local hitSize = clickableLabel and im.GetItemRectSize()
+  if hitSize and hitSize.x > 0 and hitSize.y > 0 then
+    -- Keep the text and button on the same layout line while overlaying the hit box.
+    im.SameLine(0, 0)
+    im.SetCursorScreenPos(im.GetItemRectMin())
+    im.PushID1('arc_toggle_labels')
+    opened(popID)
+    labelClicked = im.InvisibleButton(id .. ':label', hitSize)
+    im.PopID()
+    closed()
+  end
   im.SameLine(math.max(right - ctrlW, labelEnd), 0)
-  return drawControl('##' .. label, ctrlW), labelClicked
+  return drawControl(id, ctrlW), labelClicked
 end
 
 function arc.toggle(label, ptr)
