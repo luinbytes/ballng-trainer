@@ -50,6 +50,7 @@ rm -rf "${target:?}"
 
 # --copy then --uninstall removes only the marked copy
 "$install" --copy >/dev/null 2>&1
+# shellcheck disable=SC2016 # single quotes intentional: inner bash expands $1
 check "--copy makes real dir with marker" bash -c '[ -d "$1" ] && [ ! -L "$1" ] && [ -f "$1/.ballmg_trainer_copy" ] && [ -f "$1/lua/ge/extensions/fake.lua" ]' _ "$target"
 check "--copy re-run replaces marked copy" "$install" --copy
 mkdir -p "$tmp/user/mods/unpacked/other_mod"
