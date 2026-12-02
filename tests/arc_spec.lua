@@ -7,11 +7,15 @@ local arc = require('ballmg.arc')
 local ARC_PATH = './mod/lua/ge/extensions/ballmg/arc.lua'
 local GAME_LUA = '/home/lu/.local/share/Steam/steamapps/common/BeamNG.drive/lua/common/extensions/ui/'
 
-local failures = 0
+local failures, skipped = 0, 0
+-- A case that cannot run here raises skip(reason): it prints one SKIP line and no PASS line.
+local function skip(reason) error({ skip = reason }, 0) end
 local function case(name, fn)
   mock.install()
   local ok, err = pcall(fn)
-  if ok then print('PASS ' .. name) else failures = failures + 1 print('FAIL ' .. name .. ': ' .. tostring(err)) end
+  if ok then print('PASS ' .. name)
+  elseif type(err) == 'table' and err.skip then skipped = skipped + 1 print('SKIP ' .. name .. ': ' .. err.skip)
+  else failures = failures + 1 print('FAIL ' .. name .. ': ' .. tostring(err)) end
 end
 local function eq(a, b, msg) if a ~= b then error((msg or 'eq') .. ': expected ' .. tostring(b) .. ', got ' .. tostring(a), 2) end end
 local function balanced() local ok, what = mock.balanced() if not ok then error('unbalanced ' .. what, 2) end end
@@ -60,9 +64,53 @@ case('window stays balanced when bodyFn errors', function()
 end)
 
 case('card stays balanced when bodyFn errors', function()
-  local ok = pcall(arc.card, 'C', function() error('boom') end)
+  local ok, err = pcall(arc.window, 'T', { open = true }, function()
+    arc.card('C', function() error('boom') end)
+  end)
+  eq(ok, false)
+  assert(tostring(err):find('boom'), 'original error is re-raised')
+  balanced()
+end)
+
+case('window unwinds widget scopes left open by an error', function()
+  local ok = pcall(arc.window, 'T', { open = true }, function()
+    arc.sidebar({ { id = 'a', label = 'A' } }, {})
+    arc.card('C', function()
+      mock.script('BeginCombo', true)
+      mock.script('Selectable1', function() error('boom') end)
+      arc.dropdown('d', { d = 'a' }, 'd', { 'a' })
+    end)
+  end)
   eq(ok, false)
   balanced()
+  eq(mock.counts.EndCombo, 1)
+  eq(mock.counts.ImDrawList_ChannelsMerge, 1)
+end)
+
+case('mock reports out-of-order and unmatched closes as unbalanced', function()
+  ui_imgui.End()
+  local ok, why = mock.balanced()
+  eq(ok, false) assert(why:find('End'), 'reason names End: ' .. tostring(why))
+  mock.reset()
+  ui_imgui.Begin('x') ui_imgui.EndCombo() ui_imgui.End()
+  ok, why = mock.balanced()
+  eq(ok, false) assert(why:find('EndCombo'), 'reason names EndCombo: ' .. tostring(why))
+  mock.reset()
+  ui_imgui.Begin('x') ui_imgui.PushID1('a') ui_imgui.End() ui_imgui.PopID()
+  eq((mock.balanced()), false, 'wrong nesting order')
+  mock.reset()
+  ui_imgui.PopStyleColor(1)
+  eq((mock.balanced()), false, 'pop without push')
+  mock.reset()
+  ui_imgui.Begin('x')
+  eq((mock.balanced()), false, 'left open')
+  mock.reset()
+  ui_imgui.Begin('x') ui_imgui.BeginCombo('c', '') ui_imgui.PushStyleColor2(1, {}) ui_imgui.PopStyleColor(1) ui_imgui.End()
+  eq((mock.balanced()), true, 'closed-combo needs no EndCombo')
+  mock.reset()
+  mock.script('BeginCombo', true)
+  ui_imgui.Begin('x') ui_imgui.BeginCombo('c', '') ui_imgui.EndCombo() ui_imgui.End()
+  eq((mock.balanced()), true, 'nested properly')
 end)
 
 case('window skips body when Begin returns false but still ends', function()
@@ -118,6 +166,18 @@ case('sidebar defaults to first item', function()
   eq(arc.sidebar(items, s), 'a')
   eq(s.page, 'a')
   eq(mock.counts.BeginChild1, 3, 'sidebar + content + inner child')
+end)
+
+case('sidebar returns visible=false when the content child is clipped', function()
+  local items = { { id = 'a', label = 'A' } }
+  local _, visible = arc.sidebar(items, {})
+  eq(visible, true)
+  mock.script('BeginChild1', true)   -- sidebar
+  mock.script('BeginChild1', true)   -- content
+  mock.script('BeginChild1', false)  -- inner
+  local page
+  page, visible = arc.sidebar(items, {})
+  eq(page, 'a') eq(visible, false)
 end)
 
 case('sidebar keeps a valid page and selects clicked row', function()
@@ -186,7 +246,7 @@ local function readFile(path) local f = io.open(path, 'rb') if not f then return
 case('every ui_imgui name arc.lua uses exists in the game binding', function()
   local a = readFile(GAME_LUA .. 'imgui_luaintf.lua')
   local b = readFile(GAME_LUA .. 'imgui_custom_luaintf.lua')
-  if not (a and b) then print('SKIP game imgui binding not found at ' .. GAME_LUA) return end
+  if not (a and b) then skip('game imgui binding not found at ' .. GAME_LUA) end
   local real = {}
   for _, src in ipairs({ a, b }) do
     for n in src:gmatch('function%s+M%.([%w_]+)') do real[n] = true end
@@ -216,5 +276,5 @@ case('mock defines every name arc.lua uses', function()
   balanced()
 end)
 
-if failures > 0 then print(failures .. ' failed') os.exit(1) end
-print('all passed')
+if failures > 0 then print(failures .. ' failed, ' .. skipped .. ' skipped') os.exit(1) end
+print('all passed, ' .. skipped .. ' skipped')
