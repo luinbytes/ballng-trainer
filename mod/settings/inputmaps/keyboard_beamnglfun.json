@@ -2,6 +2,8 @@
   "bindings":[
     {"control":"shift f1", "action":"beamnglfun_toggleMenu"},
     {"control":"pageup", "action":"beamnglfun_flyUp"},
+    {"control":"shift f3", "action":"beamnglfun_autopilot"},
+    {"control":"shift f4", "action":"beamnglfun_esp"},
     {"control":"pagedown", "action":"beamnglfun_flyDown"}
   ]
 }
