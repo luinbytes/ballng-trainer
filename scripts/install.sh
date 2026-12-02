@@ -3,7 +3,7 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: scripts/install.sh [--copy | --uninstall | --zip]" >&2
+  echo "usage: scripts/install.sh [--copy | --link | --uninstall | --zip]" >&2
   exit 2
 }
 
@@ -12,10 +12,10 @@ die() {
   exit 1
 }
 
-mode="link"
+mode=copy
 case "${1:-}" in
-  "") ;;
-  --copy) mode=copy ;;
+  "" | --copy) ;;
+  --link) mode="link" ;;
   --uninstall) mode=uninstall ;;
   --zip) mode=zip ;;
   *) usage ;;
@@ -83,11 +83,11 @@ case "$mode" in
   link)
     mkdir -p "$unpacked"
     if [ -e "$target" ] || [ -L "$target" ]; then
-      is_repo_link || refuse
-      rm -f "$target"
+      remove_ours || refuse
     fi
     ln -s "$mod" "$target"
     echo "linked $target -> $mod"
+    echo "warning: the game ignores and deletes this link if $repo is outside the paths Steam's container can see" >&2
     ;;
   copy)
     mkdir -p "$unpacked"
