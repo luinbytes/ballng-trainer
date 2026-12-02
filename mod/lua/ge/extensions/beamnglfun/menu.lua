@@ -6,10 +6,10 @@ local M = {}
 M.dependencies = {"ui_imgui", "core_jobsystem", "core_funstuff"}
 
 local im = ui_imgui
+local arc = require("ge/extensions/beamnglfun/arc")
 local max, floor, pi, cos, sin, random = math.max, math.floor, math.pi, math.cos, math.sin, math.random
 
 local WINDOW_TITLE = "beam.ng(l) fun"
-local WINDOW_SIZE = im.ImVec2(470, 540)
 local LIST_HEIGHT = 300
 local FILTER_LENGTH = 64
 
@@ -53,7 +53,7 @@ local TRICK_LIVE_MESSAGE_SECONDS = 0.5
 -- of the repository; the README says how to add one.
 local TRICK_SOUND_PATH = "/art/sound/beamnglfun/thps.ogg"
 
--- Actions that the Keys tab can rebind, in display order.
+-- Actions that the Keys page can rebind, in display order.
 local BINDABLE_ACTIONS = {
   {action = "beamnglfun_toggleMenu", label = "Toggle menu"},
   {action = "beamnglfun_flyUp", label = "Fly up"},
@@ -107,7 +107,7 @@ local hasTrickSound
 local filterText = im.ArrayChar(FILTER_LENGTH, "")
 local appliedFilter
 local isReplacing = im.BoolPtr(false)
-local models               -- sorted array of {key, label, search}, built on first use of the spawn tab
+local models               -- sorted array of {key, label, search}, built on first use of the spawn page
 local filteredModels = {}
 local selectedModelKey
 local selectedConfigs = {} -- sorted array of {key, label} for selectedModelKey
@@ -221,7 +221,7 @@ local function setOthersAiMode(mode)
   forEachOtherVehicle(function(veh) veh:queueLuaCommand(command) end)
 end
 
--- AI driving settings from the Drive tab, as vehicle Lua. Traffic mode sets its own speed and lane rules.
+-- AI driving settings from the Drive page, as vehicle Lua. Traffic mode sets its own speed and lane rules.
 local function buildAiSettings(isTraffic)
   local command = string.format("ai.setAggression(%f) ai.setAvoidCars(%q)", aggressionValue[0], isAvoidingCars[0] and "on" or "off")
   if isTraffic then return command end
@@ -619,116 +619,122 @@ local function drawInfo(speed)
   if veh then
     local _, _, z = veh:getPositionXYZ()
     local mapObject = map.objects[veh:getId()]
-    im.TextUnformatted(getVehicleLabel(veh))
-    im.TextUnformatted(string.format("%.0f km/h   top %.0f km/h   0-100 %s   altitude %.0f m   damage %.0f",
+    arc.text(getVehicleLabel(veh))
+    arc.text(string.format("%.0f km/h   top %.0f km/h   0-100 %s   altitude %.0f m   damage %.0f",
       (speed or 0) * MS_TO_KMH, topSpeed * MS_TO_KMH,
       lastZeroToHundred and string.format("%.2f s", lastZeroToHundred) or "-",
       z, mapObject and mapObject.damage or 0))
   else
-    im.TextUnformatted("No vehicle")
+    arc.text("No vehicle")
   end
-  im.TextUnformatted(string.format("%d vehicles   gravity %.2f m/s2   sim speed %.2fx",
-    be:getObjectCount(), core_environment.getGravity() or 0, simTimeAuthority.get()))
+  arc.text(string.format("%d vehicles   gravity %.2f m/s2   sim speed %.2fx",
+    be:getObjectCount(), core_environment.getGravity() or 0, simTimeAuthority.get()), true)
 end
 
 -- Draws a slider that sends its value only when the user releases it.
 local function drawSlider(label, valuePtr, minValue, maxValue, format, onRelease)
-  im.SliderFloat(label, valuePtr, minValue, maxValue, format)
-  if im.IsItemDeactivatedAfterEdit() then onRelease(valuePtr[0]) end
+  local _, released = arc.slider(label, valuePtr, minValue, maxValue, format)
+  if released then onRelease(valuePtr[0]) end
 end
 
 local function drawCarCheckbox(label, key)
-  if im.Checkbox(label, carFlags[key]) then updateCarState(key, carFlags[key][0]) end
+  if arc.toggle(label, carFlags[key]) then updateCarState(key, carFlags[key][0]) end
 end
 
-local function drawCarTab()
-  if im.Button("Repair") then repairPlayer() end
-  im.SameLine()
-  if im.Button("Drop at camera") then commands.dropPlayerAtCamera(0) end
+local function drawCarPage()
+  arc.card("Actions", function()
+    if arc.button("Repair") then repairPlayer() end
+    arc.sameLine()
+    if arc.button("Drop at camera") then commands.dropPlayerAtCamera(0) end
+  end)
 
-  drawCarCheckbox("Invincible", "invincible")
-  im.SameLine()
-  drawCarCheckbox("Ghost (no collisions)", "ghost")
-  im.SameLine()
-  drawCarCheckbox("Infinite fuel", "infiniteFuel")
-  drawCarCheckbox("Invisible", "invisible")
-  im.SameLine()
-  drawCarCheckbox("Trick points", "tricks")
-  im.SameLine()
-  drawCarCheckbox("Fly", "fly")
-  if carFlags.fly[0] then
-    im.TextUnformatted("Throttle/brake: forward/back, steer: turn, fly up/down keys: climb/descend")
-  end
-  drawSlider("Fly speed (m/s)", flySpeedValue, FLY_SPEED_MIN, FLY_SPEED_MAX, "%.0f", function(speed) updateCarState("flySpeed", speed) end)
-  drawSlider("Power", powerValue, POWER_MIN, POWER_MAX, "x%.2f", function(scale) updateCarState("power", scale) end)
-  drawSlider("Grip", gripValue, GRIP_MIN, GRIP_MAX, "x%.2f", function(scale) updateCarState("grip", scale) end)
-  if im.Button("Stock power and grip") then
-    powerValue[0], gripValue[0] = 1, 1
-    carState.power, carState.grip = 1, 1
-    local veh = getPlayerVehicle(0)
-    if veh then pushCarState(veh, carState) end
-  end
+  arc.card("Modifiers", function()
+    drawCarCheckbox("Invincible", "invincible")
+    drawCarCheckbox("Ghost (no collisions)", "ghost")
+    drawCarCheckbox("Infinite fuel", "infiniteFuel")
+    drawCarCheckbox("Invisible", "invisible")
+    drawCarCheckbox("Trick points", "tricks")
+    drawCarCheckbox("Fly", "fly")
+    if carFlags.fly[0] then
+      arc.text("Throttle/brake: forward/back, steer: turn, fly up/down keys: climb/descend", true)
+    end
+    drawSlider("Fly speed (m/s)", flySpeedValue, FLY_SPEED_MIN, FLY_SPEED_MAX, "%.0f", function(speed) updateCarState("flySpeed", speed) end)
+    drawSlider("Power", powerValue, POWER_MIN, POWER_MAX, "x%.2f", function(scale) updateCarState("power", scale) end)
+    drawSlider("Grip", gripValue, GRIP_MIN, GRIP_MAX, "x%.2f", function(scale) updateCarState("grip", scale) end)
+    if arc.button("Stock power and grip") then
+      powerValue[0], gripValue[0] = 1, 1
+      carState.power, carState.grip = 1, 1
+      local veh = getPlayerVehicle(0)
+      if veh then pushCarState(veh, carState) end
+    end
+    if carFlags.tricks[0] then
+      arc.text(string.format("Trick score %d   best %d   %s", trickScore, bestTrickPoints, lastTrickText))
+      if arc.button("Reset score") then trickScore, bestTrickPoints, lastTrickText = 0, 0, "" end
+    end
+  end)
 
-  if carFlags.tricks[0] then
-    im.TextUnformatted(string.format("Trick score %d   best %d   %s", trickScore, bestTrickPoints, lastTrickText))
-    im.SameLine()
-    if im.Button("Reset score") then trickScore, bestTrickPoints, lastTrickText = 0, 0, "" end
-  end
-
-  im.Separator()
-  if im.Button("Boost") then core_funstuff.boost() end
-  im.SameLine()
-  if im.Button("Launch") then core_funstuff.flingUpward() end
-  im.SameLine()
-  if im.Button("Force field") then core_funstuff.toggleForceField() end
-  if im.Button("Ignite") then core_funstuff.igniteVehicle() end
-  im.SameLine()
-  if im.Button("Extinguish") then core_funstuff.extinguishVehicle() end
-  im.SameLine()
-  if im.Button("Explode me") then core_funstuff.explodeVehicle() end
+  arc.card("Fun stuff", function()
+    if arc.button("Boost") then core_funstuff.boost() end
+    arc.sameLine()
+    if arc.button("Launch") then core_funstuff.flingUpward() end
+    arc.sameLine()
+    if arc.button("Force field") then core_funstuff.toggleForceField() end
+    if arc.button("Ignite") then core_funstuff.igniteVehicle() end
+    arc.sameLine()
+    if arc.button("Extinguish") then core_funstuff.extinguishVehicle() end
+    arc.sameLine()
+    if arc.button("Explode me") then core_funstuff.explodeVehicle() end
+  end)
 end
 
-local function drawWorldTab()
-  im.TextUnformatted("Other vehicles")
-  if im.Button("Teleport all to me") then teleportOthersToPlayer() end
-  im.SameLine()
-  if im.Button("Explode") then explodeOthers() end
-  im.SameLine()
-  if im.Button("Fling") then flingOthers() end
-  im.SameLine()
-  if im.Button("Delete") then core_vehicles.removeAllExceptCurrent() end
-  if im.Button("AI: follow me") then setOthersAiMode("follow") end
-  im.SameLine()
-  if im.Button("AI: chase me") then setOthersAiMode("chase") end
-  im.SameLine()
-  if im.Button("AI: flee") then setOthersAiMode("flee") end
-  im.SameLine()
-  if im.Button("AI: stop") then setOthersAiMode("disabled") end
+local function drawWorldPage()
+  arc.card("Other vehicles", function()
+    if arc.button("Teleport all to me") then teleportOthersToPlayer() end
+    arc.sameLine()
+    if arc.button("Explode") then explodeOthers() end
+    arc.sameLine()
+    if arc.button("Fling") then flingOthers() end
+    arc.sameLine()
+    if arc.button("Delete") then core_vehicles.removeAllExceptCurrent() end
+    if arc.button("AI: follow me") then setOthersAiMode("follow") end
+    arc.sameLine()
+    if arc.button("AI: chase me") then setOthersAiMode("chase") end
+    arc.sameLine()
+    if arc.button("AI: flee") then setOthersAiMode("flee") end
+    arc.sameLine()
+    if arc.button("AI: stop") then setOthersAiMode("disabled") end
+  end)
 
-  im.Checkbox("ESP: boxes and labels on other vehicles", isEspEnabled)
-  im.SameLine()
-  im.Checkbox("Lines", isEspTracers)
-  im.SliderFloat("ESP range (m)", espRangeValue, ESP_RANGE_MIN, ESP_RANGE_MAX, "%.0f")
+  arc.card("ESP", function()
+    arc.toggle("ESP: boxes and labels on other vehicles", isEspEnabled)
+    arc.toggle("Lines", isEspTracers)
+    arc.slider("ESP range (m)", espRangeValue, ESP_RANGE_MIN, ESP_RANGE_MAX, "%.0f")
+  end)
 
-  im.Separator()
-  drawSlider("Gravity (m/s2)", gravityValue, GRAVITY_MIN, GRAVITY_MAX, "%.2f", setGravity)
-  if im.Button("Earth") then setGravity(EARTH_GRAVITY) end
-  im.SameLine()
-  if im.Button("Moon") then setGravity(MOON_GRAVITY) end
-  im.SameLine()
-  if im.Button("Zero") then setGravity(0) end
+  arc.card("Gravity", function()
+    drawSlider("Gravity (m/s2)", gravityValue, GRAVITY_MIN, GRAVITY_MAX, "%.2f", setGravity)
+    if arc.button("Earth") then setGravity(EARTH_GRAVITY) end
+    arc.sameLine()
+    if arc.button("Moon") then setGravity(MOON_GRAVITY) end
+    arc.sameLine()
+    if arc.button("Zero") then setGravity(0) end
+  end)
 
-  drawSlider("Sim speed", simSpeedValue, SIM_SPEED_MIN, SIM_SPEED_MAX, "%.2fx", setSimSpeed)
-  if im.Button("Real time") then setSimSpeed(1) end
+  arc.card("Simulation", function()
+    drawSlider("Sim speed", simSpeedValue, SIM_SPEED_MIN, SIM_SPEED_MAX, "%.2fx", setSimSpeed)
+    if arc.button("Real time") then setSimSpeed(1) end
+  end)
 
-  drawSlider("Time of day (h)", timeOfDayValue, 0, 24, "%.1f", setTimeOfDayHours)
-  if im.Button("Noon") then setTimeOfDayHours(12) end
-  im.SameLine()
-  if im.Button("Midnight") then setTimeOfDayHours(0) end
+  arc.card("Time of day", function()
+    drawSlider("Time of day (h)", timeOfDayValue, 0, 24, "%.1f", setTimeOfDayHours)
+    if arc.button("Noon") then setTimeOfDayHours(12) end
+    arc.sameLine()
+    if arc.button("Midnight") then setTimeOfDayHours(0) end
+  end)
 end
 
 local function drawAutopilotButton(label, buildCommand)
-  if im.Button(label) then engageAutopilot(label, buildCommand) end
+  if arc.button(label) then engageAutopilot(label, buildCommand) end
 end
 
 local function applyAiSettingsNow()
@@ -736,99 +742,112 @@ local function applyAiSettingsNow()
   if veh then veh:queueLuaCommand(buildAiSettings(false)) end
 end
 
-local function drawDriveTab()
-  im.TextUnformatted("Autopilot: " .. (activeAutopilot and activeAutopilot.label or "off") .. "   " .. autopilotStatus)
-  if activeAutopilot then
-    im.SameLine()
-    if im.Button("Stop") then stopAutopilot() end
-  end
-  im.TextUnformatted("Throttle, brake, or steering takes control back.")
-
-  im.TextUnformatted("Target vehicle")
-  if im.BeginChild1("targets", im.ImVec2(0, TARGET_LIST_HEIGHT), true) then
-    local player = getPlayerVehicle(0)
-    local origin = player and vec3(player:getPosition())
-    forEachOtherVehicle(function(veh)
-      local vid = veh:getId()
-      local distance = origin and vec3(veh:getPosition()):distance(origin) or 0
-      if im.Selectable1(string.format("%s  %.0f m##target%d", getVehicleLabel(veh), distance, vid), vid == autopilotTargetId) then
-        autopilotTargetId = vid
-      end
-    end)
-  end
-  im.EndChild()
-  drawAutopilotButton("Follow target", buildTargetMode("follow"))
-  im.SameLine()
-  drawAutopilotButton("Chase target", buildTargetMode("chase"))
-  im.SameLine()
-  drawAutopilotButton("Drive to target", buildDriveTo(function()
-    local target = getTargetVehicle()
-    return target and vec3(target:getPosition())
-  end, "Pick a target vehicle first."))
-  drawAutopilotButton("Drive to camera", buildDriveTo(function()
-    local pos = core_camera.getPosition()
-    return pos and vec3(pos)
-  end, "No camera."))
-  im.SameLine()
-  drawAutopilotButton("Drive to map route end", buildDriveTo(getRouteEnd, "Set a destination on the big map first."))
-  drawAutopilotButton("Roam", function() return "ai.setMode('random') " .. buildAiSettings(false) end)
-  im.SameLine()
-  drawAutopilotButton("Traffic", function() return "ai.setMode('traffic') " .. buildAiSettings(true) end)
-  im.SameLine()
-  drawAutopilotButton("Drive every road", function() return "ai.spanMap(0) " .. buildAiSettings(false) end)
-
-  drawSlider("Aggression", aggressionValue, AGGRESSION_MIN, AGGRESSION_MAX, "%.2f", applyAiSettingsNow)
-  drawSlider("Speed limit (km/h, 0 = none)", speedLimitValue, 0, SPEED_LIMIT_MAX, "%.0f", applyAiSettingsNow)
-  if im.Checkbox("Drive in lane", isDrivingInLane) then applyAiSettingsNow() end
-  im.SameLine()
-  if im.Checkbox("Avoid cars", isAvoidingCars) then applyAiSettingsNow() end
-
-  im.Separator()
-  if im.Button(isRecordingTrack and "Stop recording" or "Record track") then setTrackRecording(not isRecordingTrack) end
-  im.SameLine()
-  im.TextUnformatted(string.format("%d points, %s", #trackPoints, isTrackLoop() and "loop" or "open"))
-  if isRecordingTrack then
-    im.TextUnformatted("Drive the track; end near the start to make a loop.")
-  end
-  im.SliderFloat("Laps (loops only)", lapsValue, 1, LAPS_MAX, "%.0f")
-  drawAutopilotButton("Race track", function() return buildTrackCommand(trackPoints) end)
-  im.SameLine()
-  if im.Button("Others race it") then raceTrackWithOthers() end
+local function drawTargetList()
+  local player = getPlayerVehicle(0)
+  local origin = player and vec3(player:getPosition())
+  forEachOtherVehicle(function(veh)
+    local vid = veh:getId()
+    local distance = origin and vec3(veh:getPosition()):distance(origin) or 0
+    if arc.selectable(string.format("%s  %.0f m##target%d", getVehicleLabel(veh), distance, vid), vid == autopilotTargetId) then
+      autopilotTargetId = vid
+    end
+  end)
 end
 
-local function drawSpawnTab()
+local function drawDrivePage()
+  arc.card("Autopilot", function()
+    arc.text("Autopilot: " .. (activeAutopilot and activeAutopilot.label or "off") .. "   " .. autopilotStatus)
+    if activeAutopilot then
+      if arc.button("Stop") then stopAutopilot() end
+    end
+    arc.text("Throttle, brake, or steering takes control back.", true)
+  end)
+
+  arc.card("Target vehicle", function()
+    arc.list("targets", nil, TARGET_LIST_HEIGHT, drawTargetList)
+    drawAutopilotButton("Follow target", buildTargetMode("follow"))
+    arc.sameLine()
+    drawAutopilotButton("Chase target", buildTargetMode("chase"))
+    arc.sameLine()
+    drawAutopilotButton("Drive to target", buildDriveTo(function()
+      local target = getTargetVehicle()
+      return target and vec3(target:getPosition())
+    end, "Pick a target vehicle first."))
+  end)
+
+  arc.card("Modes", function()
+    drawAutopilotButton("Drive to camera", buildDriveTo(function()
+      local pos = core_camera.getPosition()
+      return pos and vec3(pos)
+    end, "No camera."))
+    arc.sameLine()
+    drawAutopilotButton("Drive to map route end", buildDriveTo(getRouteEnd, "Set a destination on the big map first."))
+    drawAutopilotButton("Roam", function() return "ai.setMode('random') " .. buildAiSettings(false) end)
+    arc.sameLine()
+    drawAutopilotButton("Traffic", function() return "ai.setMode('traffic') " .. buildAiSettings(true) end)
+    arc.sameLine()
+    drawAutopilotButton("Drive every road", function() return "ai.spanMap(0) " .. buildAiSettings(false) end)
+  end)
+
+  arc.card("Driving style", function()
+    drawSlider("Aggression", aggressionValue, AGGRESSION_MIN, AGGRESSION_MAX, "%.2f", applyAiSettingsNow)
+    drawSlider("Speed limit (km/h, 0 = none)", speedLimitValue, 0, SPEED_LIMIT_MAX, "%.0f", applyAiSettingsNow)
+    if arc.toggle("Drive in lane", isDrivingInLane) then applyAiSettingsNow() end
+    if arc.toggle("Avoid cars", isAvoidingCars) then applyAiSettingsNow() end
+  end)
+
+  arc.card("Track", function()
+    if arc.button(isRecordingTrack and "Stop recording" or "Record track") then setTrackRecording(not isRecordingTrack) end
+    arc.sameLine()
+    arc.text(string.format("%d points, %s", #trackPoints, isTrackLoop() and "loop" or "open"))
+    if isRecordingTrack then
+      arc.text("Drive the track; end near the start to make a loop.", true)
+    end
+    arc.slider("Laps (loops only)", lapsValue, 1, LAPS_MAX, "%.0f")
+    drawAutopilotButton("Race track", function() return buildTrackCommand(trackPoints) end)
+    arc.sameLine()
+    if arc.button("Others race it") then raceTrackWithOthers() end
+  end)
+end
+
+local function drawModelList()
+  for _, model in ipairs(filteredModels) do
+    if arc.selectable(model.label .. "##" .. model.key, model.key == selectedModelKey) then
+      selectModel(model.key)
+    end
+  end
+end
+
+local function drawConfigList()
+  if not selectedModelKey then
+    arc.text("Pick a model, then click a config to spawn it.", true)
+  end
+  for _, config in ipairs(selectedConfigs) do
+    if arc.selectable(config.label .. "##" .. config.key, false) then
+      spawnConfig(selectedModelKey, config.key)
+    end
+  end
+end
+
+local function drawSpawnPage()
   if not models then buildModelList() end
-  im.InputText("Filter", filterText, FILTER_LENGTH)
-  local filter = ffi.string(filterText)
-  if filter ~= appliedFilter then applyFilter(filter) end
-  im.Checkbox("Replace current vehicle", isReplacing)
-  im.SameLine()
-  if im.Button("Random") then spawnRandom() end
+  arc.card("Filter", function()
+    arc.input("Filter", filterText, FILTER_LENGTH)
+    local filter = ffi.string(filterText)
+    if filter ~= appliedFilter then applyFilter(filter) end
+    arc.toggle("Replace current vehicle", isReplacing)
+    if arc.button("Random") then spawnRandom() end
+  end)
 
-  local halfWidth = im.GetContentRegionAvail().x * 0.5 - 4
-  if im.BeginChild1("models", im.ImVec2(halfWidth, LIST_HEIGHT), true) then
-    for _, model in ipairs(filteredModels) do
-      if im.Selectable1(model.label .. "##" .. model.key, model.key == selectedModelKey) then
-        selectModel(model.key)
-      end
-    end
-  end
-  im.EndChild()
-  im.SameLine()
-  if im.BeginChild1("configs", im.ImVec2(0, LIST_HEIGHT), true) then
-    if not selectedModelKey then
-      im.TextUnformatted("Pick a model, then click a config to spawn it.")
-    end
-    for _, config in ipairs(selectedConfigs) do
-      if im.Selectable1(config.label .. "##" .. config.key, false) then
-        spawnConfig(selectedModelKey, config.key)
-      end
-    end
-  end
-  im.EndChild()
+  arc.card("Vehicles", function()
+    local halfWidth = arc.availWidth() * 0.5 - 4
+    arc.list("models", halfWidth, LIST_HEIGHT, drawModelList)
+    arc.sameLine()
+    arc.list("configs", nil, LIST_HEIGHT, drawConfigList)
+  end)
 end
 
-local function drawKeysTab()
+local function drawKeysPage()
   if capturingAction then
     local control = readPressedControl()
     if control == "escape" then
@@ -843,19 +862,54 @@ local function drawKeysTab()
     end
   end
 
-  local controls = getKeyboardControls()
-  for _, entry in ipairs(BINDABLE_ACTIONS) do
-    local isCapturing = capturingAction == entry.action
-    if im.Button((isCapturing and "Press a key..." or "Change") .. "##" .. entry.action) then
-      capturingAction = isCapturing and nil or entry.action
-      keyStatus = ""
+  arc.card("Bindings", function()
+    local controls = getKeyboardControls()
+    for _, entry in ipairs(BINDABLE_ACTIONS) do
+      local isCapturing = capturingAction == entry.action
+      if arc.button((isCapturing and "Press a key..." or "Change") .. "###" .. entry.action) then
+        capturingAction = isCapturing and nil or entry.action
+        keyStatus = ""
+      end
+      arc.sameLine()
+      arc.text(entry.label .. ": " .. (controls[entry.action] or "unbound"))
     end
-    im.SameLine()
-    im.TextUnformatted(entry.label .. ": " .. (controls[entry.action] or "unbound"))
+    arc.text(keyStatus)
+    arc.text("Escape cancels. The pressed key also triggers its current game action.", true)
+    arc.text("Other devices: Options > Controls > Bindings, entries named \"beam.ng(l) fun: ...\".", true)
+  end)
+end
+
+-- rows: the widest rows of each page, for the minimum window width. lines and fixed: the page height in
+-- arc rows plus list pixels, for the default size. tests/menu_spec.lua checks both against what each page draws.
+local PAGES = {
+  {id = "car", label = "Car", icon = "car", draw = drawCarPage, lines = 27,
+    rows = {{"Ignite", "Extinguish", "Explode me"}, {slider = "Fly speed (m/s)"}}},
+  {id = "drive", label = "Drive", icon = "drive", draw = drawDrivePage, lines = 29, fixed = TARGET_LIST_HEIGHT + 6,
+    rows = {{"Follow target", "Chase target", "Drive to target"}, {"Drive to camera", "Drive to map route end"},
+      {slider = "Speed limit (km/h, 0 = none)"}}},
+  {id = "world", label = "World", icon = "world", draw = drawWorldPage, lines = 26,
+    rows = {{"Teleport all to me", "Explode", "Fling", "Delete"}, {"AI: follow me", "AI: chase me", "AI: flee", "AI: stop"},
+      {toggle = "ESP: boxes and labels on other vehicles"}}},
+  {id = "spawn", label = "Spawn", icon = "spawn", draw = drawSpawnPage, lines = 12, fixed = LIST_HEIGHT + 6,
+    rows = {{toggle = "Replace current vehicle"}}},
+  {id = "keys", label = "Keys", icon = "keys", draw = drawKeysPage, lines = 15,
+    rows = {{"Press a key..."}}},
+}
+local currentPage = PAGES[1].id
+local isSidebarCollapsed = im.BoolPtr(false) -- session only, kept while the menu is closed
+local LAYOUT = {pages = PAGES, collapsed = isSidebarCollapsed}
+
+local function drawMenu(speed)
+  local shownPage, visible
+  shownPage, visible, currentPage = arc.sidebar(PAGES, currentPage, isSidebarCollapsed)
+  if not visible then return end
+  for _, page in ipairs(PAGES) do
+    if page.id == shownPage then
+      arc.header(page.label)
+      arc.card("Live", drawInfo, speed)
+      page.draw()
+    end
   end
-  im.TextUnformatted(keyStatus)
-  im.TextUnformatted("Escape cancels. The pressed key also triggers its current game action.")
-  im.TextUnformatted("Other devices: Options > Controls > Bindings, entries named \"beam.ng(l) fun: ...\".")
 end
 
 -- A draw error closes the menu so it is logged once instead of every frame.
@@ -864,15 +918,6 @@ local function drawGuarded(drawFn, ...)
   if not ok then
     isWindowOpen[0] = false
     log("E", "beamnglfun", "menu draw failed, closing menu: " .. tostring(err))
-  end
-end
-
--- shortcut: the guard sits inside each tab item, so an error inside a list child of the Spawn tab
--- still leaves that child open for one frame; wrap the child bodies too if that ever happens.
-local function drawTab(label, drawFn)
-  if im.BeginTabItem(label) then
-    drawGuarded(drawFn)
-    im.EndTabItem()
   end
 end
 
@@ -892,19 +937,8 @@ local function onUpdate(_, dtSim)
   local speed = updatePerformance(dtSim)
   updateOverlays()
   if not isWindowOpen[0] then return end
-  im.SetNextWindowSize(WINDOW_SIZE, im.Cond_FirstUseEver)
-  if im.Begin(WINDOW_TITLE, isWindowOpen) then
-    drawGuarded(drawInfo, speed)
-    if im.BeginTabBar("tabs") then
-      drawTab("Car", drawCarTab)
-      drawTab("Drive", drawDriveTab)
-      drawTab("World", drawWorldTab)
-      drawTab("Spawn", drawSpawnTab)
-      drawTab("Keys", drawKeysTab)
-      im.EndTabBar()
-    end
-  end
-  im.End()
+  -- arc.window closes every scope a failed draw left open before the error reaches drawGuarded.
+  drawGuarded(arc.window, WINDOW_TITLE, isWindowOpen, LAYOUT, drawMenu, speed)
 end
 
 local function toggle()

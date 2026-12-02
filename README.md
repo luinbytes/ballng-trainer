@@ -1,6 +1,6 @@
 # ballng-trainer
 
-beam.ng(l) fun: an in-game mod menu for BeamNG.drive 0.40 (single player). It is a game engine Lua extension that draws a plain Dear ImGui window, plus a vehicle Lua extension for the per-car modifiers.
+beam.ng(l) fun: an in-game mod menu for BeamNG.drive 0.40 (single player). It is a game engine Lua extension that draws an Arc-styled Dear ImGui window (compact rose dark theme) with sidebar pages, plus a vehicle Lua extension for the per-car modifiers.
 
 ## Keys
 
@@ -9,19 +9,21 @@ beam.ng(l) fun: an in-game mod menu for BeamNG.drive 0.40 (single player). It is
 - Shift+F3: stop the autopilot, or resume the last autopilot mode.
 - Shift+F4: ESP on or off.
 
-Rebind them in the menu's Keys tab (click Change, press the new key, Escape cancels) or under Options > Controls > Bindings, where they are listed as "beam.ng(l) fun: ...".
+Rebind them on the menu's Keys page (click Change, press the new key, Escape cancels) or under Options > Controls > Bindings, where they are listed as "beam.ng(l) fun: ...".
 
 ## Features
 
-The top of the window shows the current vehicle, speed, top speed, 0-100 km/h time, altitude, damage, vehicle count, gravity, and sim speed.
+The sidebar's top button collapses it into a narrow icon bar (hover an icon for the page name) and expands it again.
 
-Car tab:
+The Live card at the top of every page shows the current vehicle, speed, top speed, 0-100 km/h time, altitude, damage, vehicle count, gravity, and sim speed.
+
+Car page:
 
 - Repair in place, and drop the car at the camera.
 - Invincible: beams never break or deform, engines and gearboxes cannot lock up or break, tires cannot pop or deflate, and fires are put out. Repair still fixes damage taken before it was turned on.
 - Invisible: hides every mesh of the car.
 - Ghost: the car passes through other objects.
-- Trick points: every jump of 0.4 s or more is scored from air time, spins (per 180 degrees), front and back flips, and barrel rolls, with a multiplier for each kind of rotation. The trick shows live in the game's message area, and an upright landing adds the points to the score in the Car tab and plays the landing sound. Landing on the roof or side is a bail and scores nothing. On by default.
+- Trick points: every jump of 0.4 s or more is scored from air time, spins (per 180 degrees), front and back flips, and barrel rolls, with a multiplier for each kind of rotation. The trick shows live in the game's message area, and an upright landing adds the points to the score on the Car page and plays the landing sound. Landing on the roof or side is a bail and scores nothing. On by default.
 - Infinite fuel: every energy storage with a capacity (fuel, battery, nitrous) is topped up each frame.
 - Fly: the car hovers and stays level. Throttle and brake move forward and back, steering turns, the fly keys climb and descend.
 - Power (x0.25 to x10) and grip (x0.25 to x5).
@@ -29,7 +31,7 @@ Car tab:
 
 The car modifiers follow the player: they are re-applied after a reset or reload, and the previous car goes back to stock when you switch.
 
-Drive tab (the game's AI drives your car):
+Drive page (the game's AI drives your car):
 
 - Pick a target vehicle from the list, then follow it, chase it, or drive to where it is.
 - Drive to the camera position (fly the free camera somewhere first), or to the end of the route set on the big map.
@@ -38,13 +40,13 @@ Drive tab (the game's AI drives your car):
 - Record a track by driving it; ending near the start makes it a loop. Race track lets the AI drive it for the set number of laps, and Others race it sends every other vehicle around it, each starting a few points further along.
 - Any throttle, brake, or steering input takes control back immediately, and the keys you hold stay applied. The status line also says when the AI stops by itself (arrived, no route, or no road close enough).
 
-World tab:
+World page:
 
 - Other vehicles: teleport all of them around you, explode, fling, delete, and set their AI to follow you, chase you, flee, or stop.
-- ESP: a box and a label (name, distance, speed) on every other vehicle within range, visible through walls, with optional lines from your car. The Drive tab target is highlighted.
+- ESP: a box and a label (name, distance, speed) on every other vehicle within range, visible through walls, with optional lines from your car. The Drive page target is highlighted.
 - Gravity, simulation speed, and time of day.
 
-Spawn tab: filter the model list, pick a model, click a config to spawn it. "Replace current vehicle" swaps your car instead, and Random spawns a random config from the filtered list.
+Spawn page: filter the model list, pick a model, click a config to spawn it. "Replace current vehicle" swaps your car instead, and Random spawns a random config from the filtered list.
 
 ## Install
 
@@ -77,6 +79,7 @@ Without the file, tricks are still scored and shown, silently.
 ```
 mod/                                            mod root (what gets installed or zipped)
   lua/ge/extensions/beamnglfun/menu.lua         menu window, world and spawn tools (extension beamnglfun_menu)
+  lua/ge/extensions/beamnglfun/arc.lua          Arc-styled widget layer the menu draws with
   lua/vehicle/extensions/beamnglfun/car.lua     per-car modifiers, flight, tricks, autopilot takeover (vehicle extension beamnglfun_car)
   lua/ge/extensions/core/input/actions/beamnglfun.json
   settings/inputmaps/keyboard_beamnglfun.json   default keys
@@ -91,4 +94,4 @@ tests/run.sh                                    runs tests/*_spec.lua (luajit) a
 tests/run.sh
 ```
 
-The Lua specs run the menu and the vehicle extension under plain LuaJIT against a strict ImGui mock (an unknown ImGui call fails the test) and a small fake of the game globals.
+The Lua specs run the menu, the Arc widget layer, and the vehicle extension under plain LuaJIT against a strict ImGui mock (an unknown ImGui call fails the test) and a small fake of the game globals.
