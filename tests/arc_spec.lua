@@ -117,7 +117,7 @@ case('sidebar defaults to first item', function()
   local s = {}
   eq(arc.sidebar(items, s), 'a')
   eq(s.page, 'a')
-  eq(mock.counts.BeginChild1, 2, 'sidebar + content child')
+  eq(mock.counts.BeginChild1, 3, 'sidebar + content + inner child')
 end)
 
 case('sidebar keeps a valid page and selects clicked row', function()
@@ -129,6 +129,48 @@ case('sidebar keeps a valid page and selects clicked row', function()
   eq(arc.sidebar(items, s), 'b')
   eq(s.page, 'b')
   eq(arc.sidebar(items, { page = 'gone' }), 'a', 'unknown page falls back')
+end)
+
+local function firstIndex(name, from, pred)
+  for i = from or 1, #mock.calls do
+    local c = mock.calls[i]
+    if c.name == name and (not pred or pred(c)) then return i end
+  end
+end
+
+case('sidebar rows are inset by the theme padding', function()
+  local pad = arc.theme.padding
+  arc.sidebar({ { id = 'a', label = 'A' }, { id = 'b', label = 'B' } }, {})
+  local child = firstIndex('BeginChild1', 1, function(c) return c.args[1] == '##arc_sidebar' end)
+  local row = firstIndex('Selectable1', child)
+  local top = firstIndex('SetCursorPosY', child)
+  local indent = firstIndex('Indent', child)
+  assert(top and top < row, 'top offset before first row')
+  eq(mock.calls[top].args[1], pad, 'top padding')
+  assert(indent and indent < row, 'left indent before first row')
+  eq(mock.calls[indent].args[1], pad, 'left padding')
+  -- Row width leaves the right padding free: avail.x (400) - pad.
+  eq(mock.calls[row].args[4].x, 400 - pad, 'row width')
+end)
+
+case('content region is inset by the theme padding', function()
+  local pad = arc.theme.padding
+  arc.sidebar({ { id = 'a', label = 'A' } }, {})
+  local outer = firstIndex('BeginChild1', 1, function(c) return c.args[1] == '##arc_content' end)
+  local pos = firstIndex('SetCursorPos', outer)
+  local inner = firstIndex('BeginChild1', outer + 1, function(c) return c.args[1] == '##arc_content_inner' end)
+  assert(pos and inner and pos < inner, 'inner child opens after cursor offset')
+  eq(mock.calls[pos].args[1].x, pad, 'left padding')
+  eq(mock.calls[pos].args[1].y, pad, 'top padding')
+  local size = mock.calls[inner].args[2]
+  eq(size.x, 400 - pad, 'right padding (avail.x - pad)')
+  eq(size.y, 300 - pad, 'bottom padding (avail.y - pad)')
+end)
+
+case('window closes sidebar content children', function()
+  arc.window('T', { open = true }, function() arc.sidebar({ { id = 'a', label = 'A' } }, {}) end)
+  eq(mock.counts.BeginChild1, 3, 'sidebar + content + inner')
+  balanced()
 end)
 
 case('header and card call through without error', function()
