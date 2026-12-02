@@ -46,6 +46,7 @@ local defaults = {
   GetCursorScreenPos = function() return vec2(0, 0) end,
   GetItemRectMax = function() return vec2(100, 50) end,
   GetItemRectMin = function() return vec2(0, 0) end,
+  GetMousePos = function() return vec2(0, 0) end,
   GetItemRectSize = function() return vec2(100, 50) end,
   GetMainViewport = function() return { Size = vec2(1920, 1080) } end,
   GetFontSize = 14,
@@ -78,7 +79,7 @@ local functions = {
   'IsItemDeactivatedAfterEdit',
   'IsKeyPressed', 'GetIO',
   'GetCursorPosX', 'GetCursorPosY', 'SetCursorPos', 'SetCursorPosY', 'GetCursorScreenPos', 'GetItemRectMax',
-  'SetCursorScreenPos', 'GetItemRectSize',
+  'SetCursorScreenPos', 'GetItemRectSize', 'SetCursorPosX', 'GetMousePos', 'SetNextWindowPos',
   'GetContentRegionAvail', 'CalcTextSize', 'GetFrameHeight', 'GetTextLineHeight',
   'GetWindowDrawList', 'GetColorU322',
   'ImDrawList_ChannelsSplit', 'ImDrawList_ChannelsSetCurrent', 'ImDrawList_ChannelsMerge',
@@ -200,6 +201,7 @@ api.WindowFlags_NoCollapse = 2 ^ 5
 api.WindowFlags_NoScrollbar = 2 ^ 3
 api.WindowFlags_NoScrollWithMouse = 2 ^ 4
 api.WindowFlags_NoFocusOnAppearing = 2 ^ 12
+api.HoveredFlags_NoNavOverride = 2 ^ 11
 
 function mock.reset()
   mock.counts, mock.calls, mock.queue, mock.labelQueue = {}, {}, {}, {}

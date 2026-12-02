@@ -339,9 +339,13 @@ arc.icons = {
   end,
 }
 
--- Unformatted tooltip for the last item, only while it is hovered.
+-- Unformatted tooltip for the last item, only while the mouse is over it.
 local function tooltip(text)
-  if not im.IsItemHovered() then return end
+  -- Without NoNavOverride, keyboard/gamepad nav makes IsItemHovered report the nav-focused item
+  -- (the toggle row) and places the tooltip there, whatever the mouse hovers.
+  if not im.IsItemHovered(im.HoveredFlags_NoNavOverride) then return end
+  local mouse = im.GetMousePos()
+  im.SetNextWindowPos(P(mouse.x + 16, mouse.y + 10))
   -- Older bindings return nothing from BeginTooltip; only an explicit false means it did not open.
   if im.BeginTooltip() == false then return end
   opened(endTooltip)
@@ -502,11 +506,20 @@ function arc.toggle(label, ptr)
 end
 
 -- Returns changed (value moved this frame) and released (edit finished this frame).
+-- The value is drawn right-aligned left of an unlabeled slider so the grab never covers it.
+-- With an empty format ImGui neither rounds the value nor shows text; ctrl+click input still works.
 function arc.slider(label, ptr, min, max, fmt)
+  fmt = fmt or '%.2f'
   local changed, released = false, false
   row(label, arc.theme.fieldWidth, function(id, w)
-    im.SetNextItemWidth(w)
-    changed = im.SliderFloat(id, ptr, min, max, fmt or '%.2f') and true or false
+    local value = fmt:format(ptr[0])
+    local valueW = math.max(textWidth(fmt:format(min)), textWidth(fmt:format(max)), textWidth(value))
+    local gap = arc.theme.itemGap
+    im.SetCursorPosX(im.GetCursorPosX() + valueW - textWidth(value))
+    im.TextUnformatted(value)
+    im.SameLine(0, gap)
+    im.SetNextItemWidth(math.max(1, w - valueW - gap))
+    changed = im.SliderFloat(id, ptr, min, max, '') and true or false
     released = im.IsItemDeactivatedAfterEdit() and true or false
   end)
   return changed, released

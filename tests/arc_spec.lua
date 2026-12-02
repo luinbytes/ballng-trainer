@@ -368,8 +368,8 @@ end)
 
 case('slider reports changed and released separately', function()
   local p = ptr(1)
-  mock.script('SliderFloat', function(id, q, min, max, fmt)
-    eq(id, '##V') eq(q, p) eq(min, 0) eq(max, 5) eq(fmt, 'x%.2f')
+  mock.script('SliderFloat', function(id, q, min, max)
+    eq(id, '##V') eq(q, p) eq(min, 0) eq(max, 5)
     q[0] = 2.5 return true
   end)
   local changed, released = arc.slider('V', p, 0, 5, 'x%.2f')
@@ -378,10 +378,32 @@ case('slider reports changed and released separately', function()
   mock.script('IsItemDeactivatedAfterEdit', true)
   changed, released = arc.slider('V', p, 0, 5)
   eq(changed, false) eq(released, true)
-  eq(mock.calls[firstIndex('SliderFloat', firstIndex('IsItemDeactivatedAfterEdit') + 1)].args[5], '%.2f', 'default format')
   eq(mock.counts.SetNextItemWidth, 2)
-  eq(mock.calls[firstIndex('SetNextItemWidth')].args[1], arc.theme.fieldWidth)
   balanced()
+end)
+
+case('slider draws its value beside the grab, not under it', function()
+  local p = ptr(-9.81)
+  window(function() arc.card('C', function()
+    arc.slider('Gravity', p, -20, 20, 'x%.2f')
+  end) end)
+  local slider = firstIndex('SliderFloat')
+  eq(mock.calls[slider].args[5], '', 'slider frame shows no value text')
+  local text = firstIndex('TextUnformatted', 1, function(c) return c.args[1] == 'x-9.81' end)
+  assert(text and text < slider, 'value text drawn with the caller format before the slider')
+  -- Value column fits the widest of min, max, current ('x-20.00' = 7 chars * 7 px); the slider gets the rest.
+  local valueW, gap = 7 * 7, arc.theme.itemGap
+  eq(mock.calls[firstIndex('SetNextItemWidth')].args[1], arc.theme.fieldWidth - valueW - gap, 'slider width')
+  local setX = firstIndex('SetCursorPosX')
+  assert(setX and setX < text, 'value text positioned before drawing')
+  eq(mock.calls[setX].args[1], valueW - 6 * 7, 'value text right-aligned in its column')
+  local widest = arc._measure()
+  eq(widest, 7 * 7 + arc.theme.itemGap + arc.theme.fieldWidth, 'row width unchanged by the value column')
+  balanced()
+  mock.reset()
+  p[0] = 1
+  arc.slider('Gravity', p, 0, 5)
+  assert(firstIndex('TextUnformatted', 1, function(c) return c.args[1] == '1.00' end), 'default format %.2f')
 end)
 
 case('input edits the caller buffer and fills the row', function()
@@ -591,6 +613,57 @@ case('icon bar tooltips show only for the hovered row', function()
   mock.script('IsItemHovered', false) -- toggle
   sidebar(ITEMS, 'car', collapsed)
   eq(mock.counts.BeginTooltip, nil, 'expanded page rows have no tooltip')
+end)
+
+-- ImGui hover model: the mouse is over row `mouseId`; keyboard/gamepad nav focuses row `navId`. Without
+-- HoveredFlags_NoNavOverride, IsItemHovered answers for the nav-focused item while nav is highlighted.
+local function hoverModel(mouseId, navId)
+  for _ = 1, 6 do
+    mock.script('IsItemHovered', function(flags)
+      local last
+      for i = #mock.calls, 1, -1 do
+        if mock.calls[i].name == 'Selectable1' then last = mock.calls[i].args[1] break end
+      end
+      if flags and bit.band(flags, ui_imgui.HoveredFlags_NoNavOverride) ~= 0 then return last == mouseId end
+      return last == (navId or mouseId)
+    end)
+  end
+end
+
+local function tooltips()
+  local texts = {}
+  for i, c in ipairs(mock.calls) do
+    if c.name == 'BeginTooltip' then texts[#texts + 1] = mock.calls[i + 1].args[1] end
+  end
+  return texts
+end
+
+case('icon bar tooltip follows the mouse, not the nav-focused toggle', function()
+  local collapsed = ptr(true)
+  for _, it in ipairs(ITEMS) do
+    mock.reset()
+    hoverModel('##' .. it.id, '##arc_sidebar_toggle')
+    mock.script('GetMousePos', { x = 20, y = 90 })
+    sidebar(ITEMS, 'car', collapsed)
+    local texts = tooltips()
+    eq(#texts, 1, it.label .. ': one tooltip per frame')
+    eq(texts[1], it.label, 'tooltip text is the hovered page')
+    local pos = mock.calls[firstIndex('SetNextWindowPos')].args[1]
+    assert(firstIndex('SetNextWindowPos') < firstIndex('BeginTooltip'), 'positioned before BeginTooltip')
+    eq(pos.x, 36, 'tooltip x at the mouse') eq(pos.y, 100, 'tooltip y at the mouse')
+    balanced()
+  end
+  mock.reset()
+  hoverModel('##arc_sidebar_toggle', '##drive')
+  sidebar(ITEMS, 'car', collapsed)
+  local texts = tooltips()
+  eq(#texts, 1, 'toggle: one tooltip') eq(texts[1], 'Expand sidebar', 'toggle tooltip only')
+  balanced()
+  mock.reset()
+  hoverModel('##drive')
+  sidebar(ITEMS, 'car', ptr(false))
+  eq(#tooltips(), 0, 'expanded page rows have no tooltip')
+  balanced()
 end)
 
 case('unwind: error inside an icon bar tooltip and inside an icon', function()
