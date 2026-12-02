@@ -491,7 +491,7 @@ local function drawKeysPage()
     local controls = getKeyboardControls()
     for _, entry in ipairs(BINDABLE_ACTIONS) do
       local isCapturing = capturingAction == entry.action
-      if arc.button((isCapturing and "Press a key..." or "Change") .. "##" .. entry.action) then
+      if arc.button((isCapturing and "Press a key..." or "Change") .. "###" .. entry.action) then
         capturingAction = isCapturing and nil or entry.action
         keyStatus = ""
       end
@@ -513,11 +513,11 @@ local PAGES = {
 local currentPage = PAGES[1].id
 
 local function drawMenu(speed)
-  local visible
-  currentPage, visible = arc.sidebar(PAGES, currentPage)
+  local shownPage, visible
+  shownPage, visible, currentPage = arc.sidebar(PAGES, currentPage)
   if not visible then return end
   for _, page in ipairs(PAGES) do
-    if page.id == currentPage then
+    if page.id == shownPage then
       arc.header(page.label)
       arc.card("Live", drawInfo, speed)
       page.draw()

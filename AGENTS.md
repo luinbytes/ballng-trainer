@@ -48,8 +48,8 @@ The user folder is `$BEAMNG_USER_DIR`, default `~/.local/share/BeamNG/BeamNG.dri
 - Never trust memory for BeamNG APIs. Confirm every engine function, hook name and JSON format in the game Lua sources above, and cite `file:line` in the change description. The API changes between versions.
 - Use only `ui_imgui` names that exist in the game binding (`lua/common/extensions/ui/imgui*.lua`). The strict mock enforces this in the specs: add a name to `tests/mock_imgui.lua` only after finding it in the binding.
 - Draw the menu through `arc`; call `ui_imgui` directly from `menu.lua` only for its state pointers and key input. Widgets take the menu's own pointers and edit them in place. Default font only. Public functions:
-  - `arc.window(title, openPtr, bodyFn, ...)`: themed window; draws nothing when `openPtr[0]` is false; runs `bodyFn(...)` and closes every open scope if it errors, then re-raises.
-  - `arc.sidebar(items, page)` -> `page, visible`: sidebar rows from `{id, label}` items and the padded content child; an unknown `page` falls back to the first item.
+  - `arc.window(title, openPtr, bodyFn, ...)` draws a themed window when `openPtr[0]` is true. It unwinds scopes and styles from setup through cleanup and re-raises draw or cleanup errors.
+  - `arc.sidebar(items, page)` returns `page, visible, nextPage` and draws sidebar rows from `{id, label}` items beside the padded content child. An unknown `page` falls back to the first item. Draw `page` this frame and use `nextPage` on the next frame.
   - `arc.header(title)`: page title bar.
   - `arc.card(title, bodyFn, ...)`: titled rounded surface around `bodyFn(...)`.
   - `arc.toggle(label, boolPtr)` -> `changed`: checkbox row.
@@ -59,7 +59,7 @@ The user folder is `$BEAMNG_USER_DIR`, default `~/.local/share/BeamNG/BeamNG.dri
   - `arc.text(str, muted)`: wrapped `TextUnformatted` line, muted color when `muted` is true.
   - `arc.list(id, width, height, bodyFn)`: bordered scrolling child; `width` nil fills the card. `arc.selectable(label, selected)` -> `clicked`: one list row.
   - `arc.availWidth()`: width left in the row inside the card padding. `arc.theme`, `arc.pushStyle()`, `arc.popStyle()`: theme tokens and style stacks.
-- Widget IDs derive from labels (row widgets use `'##' .. label`), so labels in one card must be unique or carry a `##id`. Use a `##id` suffix when a label changes while the widget stays the same.
+- Widget IDs derive from labels (row widgets use `'##' .. label`). Both `##id` and `###id` hide the suffix. `##id` includes the visible label in the ID, while `###id` keeps the ID stable when the visible label changes.
 - Every new scope-opening code path in `arc.lua` (child, group, ID, style push, text wrap, draw-list channels) registers with the unwind stack (`opened`/`closed`).
 - Draw dynamic strings with `TextUnformatted` semantics (`arc.text`); `Text` is printf-formatted.
 - `menu.lua` reads `ui_imgui` when it loads; every other game global is read at call time. Specs install the mock and `game_stub.lua` before `dofile`.
