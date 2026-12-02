@@ -15,6 +15,10 @@ local function skip(reason) error({ skip = reason }, 0) end
 local function case(name, fn)
   mock.install()
   local ok, err = pcall(fn)
+  if arc._depth then
+    local depth = arc._depth()
+    if depth ~= 0 then ok, err = false, tostring(err or '') .. ' unwind depth: ' .. depth end
+  end
   if ok then print('PASS ' .. name)
   elseif type(err) == 'table' and err.skip then skipped = skipped + 1 print('SKIP ' .. name .. ': ' .. err.skip)
   else failures = failures + 1 print('FAIL ' .. name .. ': ' .. tostring(err)) end
@@ -23,6 +27,16 @@ local function eq(a, b, msg) if a ~= b then error((msg or 'eq') .. ': expected '
 local function balanced() local ok, what = mock.balanced() if not ok then error('unbalanced ' .. what, 2) end end
 local function ptr(v) return { [0] = v } end
 local function boom() error('boom') end
+
+local function window(bodyFn)
+  arc.window('T', ptr(true), bodyFn)
+end
+
+local function sidebar(items, selected)
+  local page, visible, nextPage
+  window(function() page, visible, nextPage = arc.sidebar(items, selected) end)
+  return page, visible, nextPage
+end
 
 local function firstIndex(name, from, pred)
   for i = from or 1, #mock.calls do
@@ -68,6 +82,19 @@ case('window runs body with its arguments and stays open', function()
   balanced()
 end)
 
+case('window sets the theme minimum size and opens without taking focus', function()
+  window(function() end)
+  local beginAt = firstIndex('Begin')
+  local constraintAt = firstIndex('SetNextWindowSizeConstraints')
+  assert(constraintAt and constraintAt < beginAt, 'sets size constraints before Begin')
+  local min, max = unpack(mock.calls[constraintAt].args)
+  eq(min.x, arc.theme.windowSize[1]) eq(min.y, arc.theme.windowSize[2])
+  eq(max.x, math.huge) eq(max.y, math.huge)
+  local flags = mock.calls[beginAt].args[3]
+  eq(bit.band(flags, ui_imgui.WindowFlags_NoFocusOnAppearing), ui_imgui.WindowFlags_NoFocusOnAppearing)
+  eq(bit.band(flags, ui_imgui.WindowFlags_NoCollapse), ui_imgui.WindowFlags_NoCollapse)
+end)
+
 case('window close button clears the caller pointer', function()
   mock.script('Begin', function(_, p) p[0] = false return true end)
   local open = ptr(true)
@@ -87,6 +114,38 @@ end)
 
 case('unwind: error in the window body', function()
   expectUnwind(boom)
+end)
+
+case('unwind: error before Begin releases partial theme without calling End', function()
+  mock.script('PushStyleVar1', boom)
+  local ok, err = pcall(window, function() end)
+  eq(ok, false)
+  assert(err:find('boom'))
+  eq(mock.counts.Begin, nil) eq(mock.counts.End, nil)
+  balanced()
+end)
+
+case('unwind: body error takes precedence over a cleanup error', function()
+  mock.script('EndChild', function() end) -- sidebar
+  mock.script('EndChild', function() error('cleanup error') end)
+  expectUnwind(function()
+    arc.sidebar({ { id = 'a', label = 'A' } })
+    boom()
+  end)
+end)
+
+case('unwind: error after a public theme push inside the body', function()
+  expectUnwind(function()
+    arc.pushStyle()
+    boom()
+  end)
+end)
+
+case('unwind: a content EndChild error is re-raised after cleanup', function()
+  mock.script('EndChild', function() end) -- sidebar
+  mock.script('EndChild', boom)
+  expectUnwind(function() arc.sidebar({ { id = 'a', label = 'A' } }) end)
+  eq(mock.counts.EndChild, 4, 'failed close is retried and outer content is closed')
 end)
 
 case('unwind: error with sidebar content children open', function()
@@ -165,6 +224,22 @@ case('mock reports out-of-order and unmatched closes as unbalanced', function()
   eq((mock.balanced()), true, 'nested properly')
 end)
 
+case('mock rejects a color crossing its child and a merge on a different draw list', function()
+  ui_imgui.Begin('w') ui_imgui.BeginChild1('c')
+  ui_imgui.PushStyleColor2(ui_imgui.Col_Text, {})
+  ui_imgui.EndChild() ui_imgui.PopStyleColor(1) ui_imgui.End()
+  local ok, why = mock.balanced()
+  eq(ok, false)
+  assert(why:find('style color', 1, true), why)
+  mock.reset()
+  local dl = ui_imgui.GetWindowDrawList()
+  ui_imgui.ImDrawList_ChannelsSplit(dl, 2)
+  ui_imgui.ImDrawList_ChannelsMerge(ui_imgui.GetWindowDrawList())
+  ok, why = mock.balanced()
+  eq(ok, false)
+  assert(why:find('different draw list', 1, true), why)
+end)
+
 case('toggle edits the caller pointer and returns changed', function()
   local p = ptr(false)
   mock.script('Checkbox', function(id, q) eq(id, '##On') eq(q, p) return mock.flip(id, q) end)
@@ -173,6 +248,20 @@ case('toggle edits the caller pointer and returns changed', function()
   eq(arc.toggle('On', p), false, 'unchanged')
   eq(p[0], true)
   balanced()
+end)
+
+case('clicking a toggle label changes the pointer once', function()
+  local p = ptr(false)
+  mock.script('IsItemClicked', true)
+  eq(arc.toggle('On', p), true, 'label click reports changed')
+  eq(mock.calls[firstIndex('IsItemClicked') - 1].name, 'TextUnformatted', 'click tests the label')
+  eq(p[0], true, 'label click flips the pointer')
+  eq(arc.toggle('On', p), false, 'next frame is unchanged')
+  eq(p[0], true)
+  mock.script('IsItemClicked', true)
+  mock.script('Checkbox', mock.flip)
+  eq(arc.toggle('On', p), true, 'both signals report one change')
+  eq(p[0], false, 'both signals flip the pointer once')
 end)
 
 case('slider reports changed and released separately', function()
@@ -204,18 +293,34 @@ case('input edits the caller buffer and fills the row', function()
   balanced()
 end)
 
-case('row shows the label before ##id and keys the control by the full label', function()
-  arc.toggle('Shown##key', ptr(false))
-  eq(mock.calls[firstIndex('TextUnformatted')].args[1], 'Shown')
-  eq(mock.calls[firstIndex('Checkbox')].args[1], '##Shown##key')
+case('row hides the ID suffix and keys the control by the full label', function()
+  for _, label in ipairs({ 'Shown##key', 'Shown###key' }) do
+    mock.reset()
+    arc.toggle(label, ptr(false))
+    eq(mock.calls[firstIndex('TextUnformatted')].args[1], 'Shown')
+    eq(mock.calls[firstIndex('Checkbox')].args[1], '##' .. label)
+  end
 end)
 
 case('button returns clicked and keeps the label as given', function()
   eq(arc.button('Go'), false)
   mock.script('Button', true)
-  eq(arc.button('Press a key...##act'), true)
-  eq(mock.calls[2].args[1], 'Press a key...##act')
+  eq(arc.button('Press a key...###act'), true)
+  eq(mock.calls[2].args[1], 'Press a key...###act')
   eq(mock.calls[2].args[2], nil, 'sized to the label')
+end)
+
+case('list pushes a 1 px border for its child and pops it', function()
+  window(function() arc.list('models', 120, 300, function() end) end)
+  local beginAt = firstIndex('BeginChild1')
+  local pushAt = firstIndex('PushStyleVar1', 1, function(c)
+    return c.args[1] == ui_imgui.StyleVar_ChildBorderSize and c.args[2] == 1
+  end)
+  assert(pushAt and pushAt < beginAt, 'pushes a 1 px border before BeginChild1')
+  local endAt = firstIndex('EndChild', beginAt)
+  eq(mock.calls[endAt + 1].name, 'PopStyleVar')
+  eq(mock.calls[endAt + 1].args[1], 1)
+  balanced()
 end)
 
 case('sameLine puts the next widget on the current row', function()
@@ -259,37 +364,54 @@ end)
 
 case('sidebar defaults to first item', function()
   local items = { { id = 'a', label = 'A' }, { id = 'b', label = 'B' } }
-  eq(arc.sidebar(items), 'a')
-  eq(arc.sidebar(items, 'gone'), 'a', 'unknown page falls back')
+  eq(sidebar(items), 'a')
+  eq(sidebar(items, 'gone'), 'a', 'unknown page falls back')
   eq(mock.counts.BeginChild1, 6, 'sidebar + content + inner child, twice')
 end)
 
 case('sidebar returns visible=false when the content child is clipped', function()
   local items = { { id = 'a', label = 'A' } }
-  local _, visible = arc.sidebar(items)
+  local _, visible = sidebar(items)
   eq(visible, true)
   mock.script('BeginChild1', true)   -- sidebar
   mock.script('BeginChild1', true)   -- content
   mock.script('BeginChild1', false)  -- inner
   local page
-  page, visible = arc.sidebar(items)
+  page, visible = sidebar(items)
   eq(page, 'a') eq(visible, false)
 end)
 
-case('sidebar keeps a valid page and selects the clicked row', function()
+case('sidebar accent and returned page agree on the click frame', function()
   local items = { { id = 'a', label = 'A' }, { id = 'b', label = 'B' } }
-  eq(arc.sidebar(items, 'b'), 'b')
+  local function checkFrame(selected)
+    local page, _, nextPage = sidebar(items, selected)
+    local accents, accented = {}, false
+    for _, c in ipairs(mock.calls) do
+      if c.child == '##arc_sidebar' then
+        if c.name == 'PushStyleColor2' and c.args[1] == ui_imgui.Col_Text then
+          accented = true
+        elseif c.name == 'PopStyleColor' then
+          accented = false
+        elseif c.name == 'Selectable1' then
+          eq(c.args[2], accented, 'selection and accent agree')
+          if accented then accents[#accents + 1] = c.args[1] end
+        end
+      end
+    end
+    eq(#accents, 1, 'one highlighted row')
+    eq(accents[1]:lower(), page, 'highlight matches the returned page')
+    mock.reset()
+    return page, nextPage
+  end
+  eq(checkFrame('b'), 'b', 'keeps a valid page')
   mock.scriptLabel('Selectable1', 'B', true)
-  eq(arc.sidebar(items, 'a'), 'b')
-  -- Only the row of the page drawn this frame is highlighted.
-  local accents = 0
-  for _, c in ipairs(mock.calls) do if c.name == 'PushStyleColor2' and c.args[1] == ui_imgui.Col_Text then accents = accents + 1 end end
-  eq(accents, 2, 'one highlighted row per frame')
+  local _, nextPage = checkFrame('a')
+  eq(checkFrame(nextPage), 'b', 'click selects the page by the next frame')
 end)
 
 case('sidebar rows are inset by the theme padding', function()
   local pad = arc.theme.padding
-  arc.sidebar({ { id = 'a', label = 'A' }, { id = 'b', label = 'B' } })
+  sidebar({ { id = 'a', label = 'A' }, { id = 'b', label = 'B' } })
   local child = firstIndex('BeginChild1', 1, function(c) return c.args[1] == '##arc_sidebar' end)
   local row = firstIndex('Selectable1', child)
   local top = firstIndex('SetCursorPosY', child)
@@ -305,7 +427,7 @@ end)
 
 case('content region is inset by the theme padding', function()
   local pad = arc.theme.padding
-  arc.sidebar({ { id = 'a', label = 'A' } })
+  sidebar({ { id = 'a', label = 'A' } })
   local outer = firstIndex('BeginChild1', 1, function(c) return c.args[1] == '##arc_content' end)
   local pos = firstIndex('SetCursorPos', outer)
   local inner = firstIndex('BeginChild1', outer + 1, function(c) return c.args[1] == '##arc_content_inner' end)
@@ -347,6 +469,22 @@ case('every ui_imgui name arc.lua and menu.lua use exists in the game binding', 
   for _, path in ipairs({ ARC_PATH, MENU_PATH }) do
     for n in readFile(path):gmatch('%f[%w_]im%.([%w_]+)') do used[n] = true end
   end
+  -- Run the menu's own key name builder with a recording ImGui proxy.
+  require('tests.game_stub').install()
+  local api = ui_imgui
+  ui_imgui = setmetatable({}, { __index = function(_, name)
+    if name:match('^Key_') then used[name] = true return 0 end
+    return api[name]
+  end })
+  local menu = dofile(MENU_PATH)
+  menu.toggle()
+  mock.scriptLabel('Selectable1', 'Keys', true)
+  menu.onUpdate(1 / 60, 1 / 60)
+  mock.script('Button', function(label) return label:match('^Change##+beamnglfun_toggleMenu$') ~= nil end)
+  menu.onUpdate(1 / 60, 1 / 60)
+  menu.onUpdate(1 / 60, 1 / 60)
+  assert((mock.counts.IsKeyPressed or 0) > 50, 'menu built and scanned the key list')
+  balanced()
   for n in pairs(used) do if not real[n] then missing[#missing + 1] = n end end
   table.sort(missing)
   if #missing > 0 then error('missing from game binding: ' .. table.concat(missing, ', ')) end
@@ -371,6 +509,7 @@ case('mock defines every name arc.lua uses', function()
     end)
   end)
   balanced()
+  eq(arc._depth(), 0, 'unwind depth')
 end)
 
 if failures > 0 then print(failures .. ' failed, ' .. skipped .. ' skipped') os.exit(1) end

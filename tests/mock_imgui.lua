@@ -6,7 +6,7 @@
 --   mock.counts             -- { [fnName] = n }; every call increments counts[fnName].
 --                           -- PopStyleColor/PopStyleVar add their `count` argument (default 1), so
 --                           -- counts.PushStyleColor2 == counts.PopStyleColor means balanced colors.
---   mock.calls              -- ordered list of { name = fnName, args = {...} }
+--   mock.calls              -- ordered list of { name = fnName, args = {...}, child = currentChildId }
 --   mock.script(fnName, result)
 --       Queue the return value for the NEXT call of fnName (FIFO, one value per call).
 --       `result` is a plain value, or a function(...) -> value that receives the call's
@@ -23,7 +23,7 @@
 --                           -- kind in proper nesting order and nothing is left open; otherwise
 --                           -- false plus a reason (the first violation, or what is still open).
 --                           -- Scopes: window, child, group, combo, id, channels, text wrap as a
---                           -- nested stack; style color and style var as counted stacks.
+--                           -- nested stack; style color and style var track their owning child.
 --                           -- Begin/BeginChild1 always open a scope; BeginCombo only when it
 --                           -- returns true.
 --
@@ -67,9 +67,9 @@ local functions = {
   'Begin', 'End', 'BeginChild1', 'EndChild', 'BeginGroup', 'EndGroup', 'BeginCombo', 'EndCombo',
   'PushStyleColor2', 'PopStyleColor', 'PushStyleVar1', 'PushStyleVar2', 'PopStyleVar',
   'PushID1', 'PopID', 'PushTextWrapPos', 'PopTextWrapPos',
-  'SetNextWindowSize', 'SetNextItemWidth', 'SameLine', 'Spacing', 'Dummy',
+  'SetNextWindowSize', 'SetNextWindowSizeConstraints', 'SetNextItemWidth', 'SameLine', 'Spacing', 'Dummy',
   'Separator', 'Indent', 'Unindent', 'AlignTextToFramePadding', 'TextColored', 'TextUnformatted',
-  'Button', 'Checkbox', 'SliderFloat', 'Selectable1', 'InputText', 'IsItemDeactivatedAfterEdit',
+  'Button', 'Checkbox', 'SliderFloat', 'Selectable1', 'InputText', 'IsItemClicked', 'IsItemDeactivatedAfterEdit',
   'IsKeyPressed', 'GetIO',
   'GetCursorPosX', 'GetCursorPosY', 'SetCursorPos', 'SetCursorPosY', 'GetCursorScreenPos', 'GetItemRectMax',
   'GetContentRegionAvail', 'CalcTextSize', 'GetFrameHeight', 'GetTextLineHeight',
@@ -91,7 +91,6 @@ local enums = {
   'StyleVar_FrameRounding', 'StyleVar_GrabRounding', 'StyleVar_ScrollbarRounding',
   'StyleVar_WindowBorderSize', 'StyleVar_ChildBorderSize', 'StyleVar_FrameBorderSize',
   'StyleVar_WindowPadding', 'StyleVar_FramePadding', 'StyleVar_ItemSpacing',
-  'WindowFlags_NoCollapse', 'WindowFlags_NoScrollbar', 'WindowFlags_NoScrollWithMouse',
   'Cond_FirstUseEver',
 }
 for code = string.byte('A'), string.byte('Z') do enums[#enums + 1] = 'Key_' .. string.char(code) end
@@ -117,26 +116,45 @@ local styleOf = { PushStyleColor2 = 'color', PushStyleVar1 = 'var', PushStyleVar
 
 local function violate(msg) if not mock.violation then mock.violation = msg end end
 
+local function activeChild()
+  for i = #mock.stack, 1, -1 do
+    local scope = mock.stack[i]
+    if scope.kind == 'child' then return scope end
+    if scope.kind == 'window' then break end
+  end
+end
+
 local function track(name, args, result)
   local kind = openers[name]
   if kind then
-    if name ~= 'BeginCombo' or result then mock.stack[#mock.stack + 1] = kind end
+    if name ~= 'BeginCombo' or result then mock.stack[#mock.stack + 1] = { kind = kind, arg = args[1] } end
     return
   end
   kind = closers[name]
   if kind then
     local top = mock.stack[#mock.stack]
-    if top == kind then mock.stack[#mock.stack] = nil
-    else violate(name .. ' while ' .. (top and ('innermost open scope is ' .. top) or 'no scope is open')) end
+    if not top or top.kind ~= kind then
+      violate(name .. ' while ' .. (top and ('innermost open scope is ' .. top.kind) or 'no scope is open'))
+    elseif kind == 'channels' and top.arg ~= args[1] then
+      violate(name .. ' on a different draw list')
+    else
+      if kind == 'child' then
+        for style, stack in pairs(mock.style) do
+          if stack[#stack] == top then violate(name .. ' with a style ' .. style .. ' still pushed in the child') end
+        end
+      end
+      mock.stack[#mock.stack] = nil
+    end
     return
   end
   kind = styleOf[name]
   if kind then
-    if name:sub(1, 4) == 'Push' then mock.style[kind] = mock.style[kind] + 1
+    local stack = mock.style[kind]
+    if name:sub(1, 4) == 'Push' then stack[#stack + 1] = activeChild() or false
     else
       local n = args[1] or 1
-      if n > mock.style[kind] then violate(name .. '(' .. n .. ') with only ' .. mock.style[kind] .. ' pushed') end
-      mock.style[kind] = math.max(0, mock.style[kind] - n)
+      if n > #stack then violate(name .. '(' .. n .. ') with only ' .. #stack .. ' pushed') end
+      for i = #stack, math.max(1, #stack - n + 1), -1 do stack[i] = nil end
     end
   end
 end
@@ -151,26 +169,33 @@ local function make(name)
       -- Count popped items, not calls: PopStyleColor(n) pops n.
       mock.counts[name] = mock.counts[name] - 1 + (args[1] or 1)
     end
-    mock.calls[#mock.calls + 1] = { name = name, args = args }
+    local child = activeChild()
+    mock.calls[#mock.calls + 1] = { name = name, args = args, child = child and child.arg }
     local r
     local byLabel = mock.labelQueue[name] and mock.labelQueue[name][args[1]]
     local q = mock.queue[name]
     if byLabel and #byLabel > 0 then r = table.remove(byLabel, 1)
     elseif q and #q > 0 then r = table.remove(q, 1)
     else r = defaults[name] end
+    -- Begin requires End even if the script raises while returning from Begin.
+    if name == 'Begin' then track(name, args) end
     if type(r) == 'function' then r = r(...) end
     if r == nil and defaults[name] == nil then r = false end
-    track(name, args, r)
+    if name ~= 'Begin' then track(name, args, r) end
     return r
   end
 end
 
 for _, n in ipairs(functions) do api[n] = make(n) end
 for i, n in ipairs(enums) do api[n] = 1000 + i end
+api.WindowFlags_NoCollapse = 2 ^ 5
+api.WindowFlags_NoScrollbar = 2 ^ 3
+api.WindowFlags_NoScrollWithMouse = 2 ^ 4
+api.WindowFlags_NoFocusOnAppearing = 2 ^ 12
 
 function mock.reset()
   mock.counts, mock.calls, mock.queue, mock.labelQueue = {}, {}, {}, {}
-  mock.stack, mock.violation, mock.style = {}, nil, { color = 0, var = 0 }
+  mock.stack, mock.violation, mock.style = {}, nil, { color = {}, var = {} }
   pressed, io = {}, {}
 end
 
@@ -200,9 +225,9 @@ function mock.setTo(v) return function(_, ptr) ptr[0] = v return true end end
 
 function mock.balanced()
   if mock.violation then return false, mock.violation end
-  if #mock.stack > 0 then return false, 'still open: ' .. table.concat(mock.stack, ', ') end
-  if mock.style.color ~= 0 then return false, mock.style.color .. ' style colors still pushed' end
-  if mock.style.var ~= 0 then return false, mock.style.var .. ' style vars still pushed' end
+  if #mock.stack > 0 then return false, 'still open: ' .. mock.stack[#mock.stack].kind end
+  if #mock.style.color ~= 0 then return false, #mock.style.color .. ' style colors still pushed' end
+  if #mock.style.var ~= 0 then return false, #mock.style.var .. ' style vars still pushed' end
   return true
 end
 
