@@ -5,7 +5,7 @@ local mock = require('tests.mock_imgui')
 local game = require('tests.game_stub')
 
 local MENU_PATH = './mod/lua/ge/extensions/beamnglfun/menu.lua'
-local TABS = { 'Car', 'World', 'Spawn', 'Keys' }
+local TABS = { 'Car', 'Drive', 'World', 'Spawn', 'Keys' }
 
 local failures = 0
 local function case(name, fn)
@@ -79,6 +79,9 @@ end)
 case('switching with stock modifiers queues nothing', function()
   local menu = openMenu()
   local other = game.addVehicle(2)
+  mock.scriptLabel('Checkbox', 'Trick points', mock.flip)
+  frame(menu, 'Car')
+  table.clear(game.player.queued)
   menu.onVehicleSwitched(1, 2, 0)
   eq(#game.player.queued + #other.queued, 0, 'queued commands')
 end)
@@ -206,6 +209,111 @@ case('0-100 timer measures from standstill to 100 km/h', function()
   local seconds = tonumber(info:match('0%-100 ([%d.]+) s'))
   assert(seconds, 'no 0-100 time in: ' .. info)
   if seconds < 2.7 or seconds > 2.9 then error('0-100 time out of range: ' .. seconds) end
+end)
+
+case('trick points are on by default and pushed when the menu loads', function()
+  local menu = dofile(MENU_PATH)
+  menu.onExtensionLoaded()
+  eq(lastPushedState(game.player).tricks, true, 'tricks')
+end)
+
+case('invisible hides every mesh of the player vehicle and switching restores the old one', function()
+  local menu = openMenu()
+  game.addVehicle(2)
+  mock.scriptLabel('Checkbox', 'Invisible', mock.flip)
+  frame(menu, 'Car')
+  eq(game.player.alpha, 0, 'alpha')
+  eq(game.player.alphaMesh, '', 'all meshes')
+  local old = game.player
+  game.switchPlayer(2)
+  menu.onVehicleSwitched(1, 2, 0)
+  eq(old.alpha, 1, 'old vehicle visible again')
+  eq(game.player.alpha, 0, 'new vehicle hidden')
+end)
+
+case('follow target engages the AI with the picked vehicle and watches for takeover', function()
+  local menu = openMenu()
+  game.addVehicle(2)
+  mock.scriptLabel('Button', 'Follow target', true)
+  frame(menu, 'Drive')
+  eq(#game.player.queued, 0, 'nothing sent without a target')
+  mock.scriptLabel('Selectable1', 'Gavril D-Series - D10  0 m##target2', true)
+  frame(menu, 'Drive')
+  mock.scriptLabel('Button', 'Follow target', true)
+  frame(menu, 'Drive')
+  local cmd = game.player.queued[#game.player.queued]
+  assert(cmd:find('ai.setMode("follow") ai.setTargetObjectID(2)', 1, true), cmd)
+  assert(cmd:find('watchTakeover(true)', 1, true), cmd)
+  menu.onAutopilotReleased(1, 'driver')
+  menu.toggleAutopilot()
+  assert(game.player.queued[#game.player.queued]:find('setMode("follow")', 1, true), 'toggle resumes the last mode')
+  menu.toggleAutopilot()
+  assert(game.player.queued[#game.player.queued]:find("ai.setMode('disabled')", 1, true), 'toggle stops')
+end)
+
+case('drive to camera targets the road node nearest the camera', function()
+  local menu = openMenu()
+  mock.scriptLabel('Button', 'Drive to camera', true)
+  frame(menu, 'Drive')
+  local cmd = game.player.queued[#game.player.queued]
+  assert(cmd:find("ai.setState({mode = 'manual'}) ai.setTarget(\"n2\")", 1, true), cmd)
+end)
+
+case('a recorded track that ends near its start races as a loop with laps', function()
+  local menu = openMenu()
+  mock.scriptLabel('Button', 'Record track', true)
+  frame(menu, 'Drive')
+  for _, p in ipairs({ { 0, 0 }, { 20, 0 }, { 20, 20 }, { 0, 20 }, { 5, 3 } }) do
+    game.player.pos = { x = p[1], y = p[2], z = 0 }
+    menu.onUpdate(1 / 60, 1 / 60)
+  end
+  mock.scriptLabel('Button', 'Stop recording', true)
+  frame(menu, 'Drive')
+  mock.scriptLabel('Button', 'Race track', true)
+  frame(menu, 'Drive')
+  local cmd = game.player.queued[#game.player.queued]
+  local literal = cmd:match('^ai%.driveUsingPath%((.-)%) extensions')
+  assert(literal, cmd)
+  local options = loadstring('return ' .. literal)()
+  eq(#options.script, 6, 'points including the closing point')
+  eq(options.script[6].x, options.script[1].x, 'loop closed')
+  eq(options.noOfLaps, 3, 'laps')
+end)
+
+case('ESP draws a 12-edge box and a label for each other vehicle in range', function()
+  local menu = openMenu()
+  local near = game.addVehicle(2)
+  near.pos = { x = 30, y = 0, z = 0 }
+  local far = game.addVehicle(3)
+  far.pos = { x = 5000, y = 0, z = 0 }
+  menu.toggleEsp()
+  menu.onUpdate(1 / 60, 1 / 60)
+  local lines, texts = 0, {}
+  for _, entry in ipairs(game.log) do
+    if entry.name == 'drawLine' then lines = lines + 1 end
+    if entry.name == 'drawText' then texts[#texts + 1] = entry.args[2] end
+  end
+  eq(lines, 12, 'box edges')
+  eq(#texts, 1, 'labels')
+  assert(texts[1]:find('30 m', 1, true), texts[1])
+end)
+
+case('a landed trick adds points and plays the sound; a bail adds nothing', function()
+  local menu = openMenu()
+  game.files['/art/sound/beamnglfun/thps.ogg'] = true
+  menu.onTrick('Air 1.0 s + 360 Spin x2', 600, true, true)
+  menu.onTrick('Air 2.0 s', 200, true, false)
+  assert(game.find('playOnce'), 'sound played')
+  local plays = 0
+  for _, entry in ipairs(game.log) do if entry.name == 'playOnce' then plays = plays + 1 end end
+  eq(plays, 1, 'sound only on the landing')
+  mock.reset()
+  frame(menu, 'Car')
+  local info
+  for _, c in ipairs(mock.calls) do
+    if c.name == 'TextUnformatted' and c.args[1]:find('Trick score') then info = c.args[1] end
+  end
+  assert(info and info:find('Trick score 600', 1, true) and info:find('Bail!', 1, true), tostring(info))
 end)
 
 if failures > 0 then os.exit(1) end

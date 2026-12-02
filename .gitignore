@@ -5,3 +5,7 @@ dist/
 *~
 .DS_Store
 Thumbs.db
+
+# Landing sound clips are local only; see README.
+thps.opus
+mod/art/sound/beamnglfun/*.ogg

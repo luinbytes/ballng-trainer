@@ -10,11 +10,12 @@ A personal trainer menu mod for single-player BeamNG.drive, written in Lua, for 
 
 `mod/` is the mod root. It maps to the game's virtual filesystem: `mod/lua/ge/extensions/...` is `/lua/ge/extensions/...` in game.
 
-- `mod/lua/ge/extensions/beamnglfun/menu.lua`: extension `beamnglfun_menu`. Draws the menu in `onUpdate` (tabs Car, World, Spawn, Keys), runs the world and spawn tools, rebinds keys, and pushes the car modifier state to the player vehicle. Exposes `toggle`.
-- `mod/lua/vehicle/extensions/beamnglfun/car.lua`: vehicle extension `beamnglfun_car`, loaded on demand by the menu. Applies invincibility, power, grip, ghost, infinite fuel, and flight through `setState(state)`; `setLift(direction, value)` is called by the fly up/down actions.
+- `mod/lua/ge/extensions/beamnglfun/menu.lua`: extension `beamnglfun_menu`. Draws the menu in `onUpdate` (tabs Car, Drive, World, Spawn, Keys), runs the autopilot, track recorder, world and spawn tools, rebinds keys, draws the ESP overlay, scores tricks, and pushes the car modifier state to the player vehicle. Exposes `toggle`, `toggleAutopilot`, `toggleEsp`, and the callbacks `onAutopilotReleased` and `onTrick` that vehicle Lua calls.
+- `mod/lua/vehicle/extensions/beamnglfun/car.lua`: vehicle extension `beamnglfun_car`, loaded on demand by the menu. Applies invincibility, power, grip, ghost, infinite fuel, flight, and trick tracking through `setState(state)`; `setLift(direction, value)` is called by the fly up/down actions; `watchTakeover(isWatching)` hands control back from the AI on driver input.
 - `mod/scripts/beamnglfun/modScript.lua`: autoload; sets manual unload mode and loads `beamnglfun_menu`.
-- `mod/lua/ge/extensions/core/input/actions/beamnglfun.json`: input actions `beamnglfun_toggleMenu`, `beamnglfun_flyUp`, `beamnglfun_flyDown`.
-- `mod/settings/inputmaps/keyboard_beamnglfun.json`: default keys (Shift+F1, Page Up, Page Down).
+- `mod/lua/ge/extensions/core/input/actions/beamnglfun.json`: input actions `beamnglfun_toggleMenu`, `beamnglfun_flyUp`, `beamnglfun_flyDown`, `beamnglfun_autopilot`, `beamnglfun_esp`.
+- `mod/settings/inputmaps/keyboard_beamnglfun.json`: default keys (Shift+F1, Page Up, Page Down, Shift+F3, Shift+F4).
+- `mod/art/sound/beamnglfun/thps.ogg`: trick landing sound. Local only, ignored by git; see the README for converting it.
 - `scripts/install.sh`: install, uninstall and zip.
 - `tests/`: plain-luajit specs (`*_spec.lua`), `mock_imgui.lua`, `game_stub.lua` (fake game engine globals), the bash installer spec `install_spec.sh`, and `run.sh`.
 
@@ -40,6 +41,9 @@ The user folder is `$BEAMNG_USER_DIR`, default `~/.local/share/BeamNG/BeamNG.dri
 - The copy marker `.beamngl_fun_copy` stores the installing checkout's `mod` path. An install made from one checkout or git worktree must be removed with `--uninstall` from that same checkout before another checkout can install.
 - Shift+F1 toggles the menu (rebindable in the Keys tab). From the console: `beamnglfun_menu.toggle()`.
 - The game has an opt-in MCP server (Options > Gameplay > Enable MCP server, `lua/ge/extensions/mcp/server.lua`) on 127.0.0.1:29292. Its `run_lua` and `run_lua_vehicle` tools are the fastest way to verify engine behavior in the running game. Turn it off again when done.
+- FMOD cannot load Opus files ("failed to load ... through FMOD" in the log). Ship sounds as Ogg Vorbis.
+- The AI turns itself off when the nearest road is too far (`lua/vehicle/ai.lua` warningAIDisabled). Test autopilot features on a car placed on a road.
+- `extensions.load` does not replace a vehicle extension that is already loaded, so vehicles spawned before a redeploy keep the old `car.lua` until they are reloaded.
 - The game stops updating while its window is on a hidden workspace, so log output and Lua do not advance in the background.
 
 ## Rules for game-facing code
