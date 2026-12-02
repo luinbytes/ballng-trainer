@@ -739,7 +739,7 @@ case('window size: min fits the widest row, default fits every page, max caps at
   frame(menu)
   local min, default, max = sizes()
   -- Mock metrics: frame height 22, padding 12, scrollbar 10, 2 px border, header 52 + 2 x 6 spacing.
-  local chromeW, chromeH, headerH, lineH = 3 * 12 + 10 + 2, 22 + 2 * 12 + 2, 52 + 12, 22 + 6
+  local chromeW, chromeH, headerH, lineH = 4 * 12 + 10 + 2, 22 + 2 * 12 + 2, 52 + 12, 22 + 6
   local rowsW = min.x - 200 - chromeW
   eq(default.x, min.x, 'default width is the expanded minimum')
   near(max.x, math.min(default.x * 1.6, 1920), 'max width')

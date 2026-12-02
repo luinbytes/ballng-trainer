@@ -99,7 +99,7 @@ case('window sizes come from the widest declared row and the tallest page', func
   local t = arc.theme
   -- Mock metrics: 7 px per character, frame height 22, font 14. Row: 'Go' + 'Stop' buttons and a gap.
   local rowW = (2 * 7 + 20) + t.itemGap + (4 * 7 + 20)
-  local chromeW = 3 * t.padding + t.scrollbarSize + 2
+  local chromeW = 4 * t.padding + t.scrollbarSize + 2
   local chromeH = 22 + 2 * t.padding + 2
   window(function() end)
   local min, default, max = windowSizes()

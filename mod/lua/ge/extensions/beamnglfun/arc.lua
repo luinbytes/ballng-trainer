@@ -241,8 +241,8 @@ local function windowSizes(layout)
   local pages = layout.pages
   local collapsed = layout.collapsed and layout.collapsed[0]
   local titleH = im.GetFrameHeight()
-  -- Content inset (left), card insets (both sides), scrollbar, window border (2 x 1 px).
-  local chromeW = 3 * p + t.scrollbarSize + 2
+  -- Content insets and card insets (both sides each), scrollbar, window border (2 x 1 px).
+  local chromeW = 4 * p + t.scrollbarSize + 2
   local chromeH = titleH + 2 * p + 2
   local rowsW = contentWidth(pages)
   local headerH = t.headerHeight + 2 * t.spacing
