@@ -27,14 +27,20 @@ mod="$repo/mod"
 marker=".ballmg_trainer_copy"
 
 [ -d "$mod" ] || die "mod directory not found: $mod"
+real_mod="$(realpath "$mod")"
+work=""
+trap '[ -z "$work" ] || rm -rf "${work:?}"' EXIT
 
 if [ "$mode" = zip ]; then
   command -v zip >/dev/null 2>&1 || die "zip is not installed"
-  out="$repo/dist/ballmg_trainer.zip"
-  mkdir -p "$repo/dist"
-  rm -f "$out"
-  (cd "$mod" && zip -qrX "$out" .)
-  echo "built $out"
+  dist="$repo/dist"
+  [ ! -L "$dist" ] || die "$dist is a symlink; not writing through it"
+  [ ! -e "$dist" ] || [ -d "$dist" ] || die "$dist exists and is not a directory"
+  mkdir -p "$dist"
+  work="$(mktemp -d "$dist/.build.XXXXXX")" || die "cannot create a temp directory in $dist"
+  (cd "$mod" && zip -qrX "$work/out.zip" .)
+  mv -fT "$work/out.zip" "$dist/ballmg_trainer.zip"
+  echo "built $dist/ballmg_trainer.zip"
   exit 0
 fi
 
@@ -43,18 +49,20 @@ user_dir="${BEAMNG_USER_DIR:-$HOME/.local/share/BeamNG/BeamNG.drive/current}"
 unpacked="$user_dir/mods/unpacked"
 target="$unpacked/ballmg_trainer"
 
-# True if $target is a symlink that points inside this repo.
+# True if $target is a symlink to this repo's mod/ (resolved, or dangling with the exact text we write).
 is_repo_link() {
   [ -L "$target" ] || return 1
-  case "$(readlink "$target")" in
-    "$repo"/*) return 0 ;;
-    *) return 1 ;;
-  esac
+  [ "$(readlink "$target")" = "$mod" ] || [ "$(readlink -f "$target")" = "$real_mod" ]
 }
 
-# True if $target is a real directory (not a symlink) carrying our marker.
+# Marker path of $target if it is a plain (non-symlink) marker file, else empty.
+marker_value() {
+  [ -f "$target/$marker" ] && [ ! -L "$target/$marker" ] && cat "$target/$marker"
+}
+
+# True if $target is a real directory (not a symlink) whose marker names this repo's mod/.
 is_marked_copy() {
-  [ -d "$target" ] && [ ! -L "$target" ] && [ -f "$target/$marker" ]
+  [ -d "$target" ] && [ ! -L "$target" ] && [ "$(marker_value)" = "$real_mod" ]
 }
 
 remove_ours() {
@@ -68,7 +76,12 @@ remove_ours() {
 }
 
 refuse() {
-  die "$target exists and was not created by this script (not a symlink into $repo, no $marker marker); not touching it"
+  local other=""
+  [ ! -d "$target" ] || [ -L "$target" ] || other="$(marker_value || true)"
+  if [ -n "$other" ]; then
+    die "$target is a copy installed from another checkout ($other); not touching it"
+  fi
+  die "$target exists and was not created by this script (not a link to $real_mod, no valid $marker marker); not touching it"
 }
 
 case "$mode" in
@@ -92,11 +105,16 @@ case "$mode" in
   copy)
     mkdir -p "$unpacked"
     if [ -e "$target" ] || [ -L "$target" ]; then
+      is_repo_link || is_marked_copy || refuse
+    fi
+    work="$(mktemp -d "$unpacked/.ballmg_trainer.XXXXXX")" || die "cannot create a temp directory in $unpacked"
+    cp -a "$mod/." "$work/"
+    printf '%s\n' "$real_mod" > "$work/$marker"
+    if [ -e "$target" ] || [ -L "$target" ]; then
       remove_ours || refuse
     fi
-    mkdir "$target"
-    cp -a "$mod/." "$target/"
-    : > "$target/$marker"
+    mv -T "$work" "$target"
+    work=""
     echo "copied $mod to $target"
     ;;
 esac
