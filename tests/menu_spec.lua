@@ -104,9 +104,45 @@ case('draw error is caught, logged once, closes menu', function()
   eq(#mock.calls, calls, 'no further drawing')
 end)
 
--- Minimal strict JSON decoder (no JSON library ships with plain luajit); errors on malformed input.
-local function parse(path)
-  local src, i = readFile(path), 1
+-- Error injected through the real extension entry point: one log, menu closed, every scope closed.
+local function injectedErrorCase(name, setup)
+  case(name, function()
+    local ext = freshExt()
+    ext.open()
+    setup(ext)
+    ext.onUpdate()
+    eq(ext.state.open, false, 'menu closed')
+    eq(#logs, 1, 'log count')
+    assert(logs[1].msg:find('boom'), 'message names the error')
+    balanced()
+    ext.onUpdate()
+    eq(#logs, 1, 'no log spam')
+  end)
+end
+local function boom() error('boom') end
+
+injectedErrorCase('error in sidebar Selectable1 leaves imgui balanced', function()
+  mock.script('Selectable1', boom)
+end)
+
+injectedErrorCase('error in a Checkbox inside a card leaves imgui balanced', function()
+  mock.script('Checkbox', boom)
+end)
+
+injectedErrorCase('error drawing the card background leaves imgui balanced', function()
+  mock.script('ImDrawList_AddRectFilled', boom)
+end)
+
+injectedErrorCase('error inside an open combo leaves imgui balanced', function(ext)
+  ext.state.page = 'world'
+  mock.script('BeginCombo', true)
+  for _ = 1, 3 do mock.script('Selectable1', false) end  -- the three sidebar rows
+  mock.script('Selectable1', boom)                        -- first combo option
+end)
+
+-- Strict JSON decoder (no JSON library ships with plain luajit); errors on malformed input.
+local function decode(src, path)
+  local i = 1
   local function ws() i = src:find('[^ \t\r\n]', i) or #src + 1 end
   local function fail(m) error(path .. ': ' .. m .. ' at ' .. i, 0) end
   local value
@@ -147,12 +183,24 @@ local function parse(path)
       seq(']', function() t[#t + 1] = value() end)
       return t
     elseif c == '"' then return str()
+    elseif c == 't' or c == 'f' or c == 'n' then
+      for _, w in ipairs({ { 'true', true }, { 'false', false }, { 'null', nil } }) do
+        if src:sub(i, i + #w[1] - 1) == w[1] then i = i + #w[1] return w[2] end
+      end
+      fail('bad literal')
     else
-      local lit = src:match('^[%w%.%-+]+', i)
-      if not lit then fail('unexpected character') end
-      i = i + #lit
-      if lit == 'true' then return true elseif lit == 'false' then return false elseif lit == 'null' then return nil end
-      return tonumber(lit) or fail('bad literal ' .. lit)
+      -- JSON number: -?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?
+      local j = i
+      local int = src:match('^%-?0', j) or src:match('^%-?[1-9]%d*', j)
+      if not int then fail('bad number') end
+      j = j + #int
+      local frac = src:match('^%.%d+', j)
+      if frac then j = j + #frac end
+      local exp = src:match('^[eE][+-]?%d+', j)
+      if exp then j = j + #exp end
+      local n = tonumber(src:sub(i, j - 1))
+      i = j
+      return n
     end
   end
   local v = value() ws()
@@ -160,11 +208,26 @@ local function parse(path)
   return v
 end
 
+local function parse(path) return decode(readFile(path), path) end
+
+case('JSON decoder accepts valid numbers and rejects invalid ones', function()
+  local function rejects(src) assert(not pcall(decode, src, 'x'), 'accepted ' .. src) end
+  for _, ok in ipairs({ '0', '-0', '12', '-1.5', '1e5', '1E+5', '-1.25e-3' }) do
+    eq(decode(ok, 'x'), tonumber(ok), ok)
+  end
+  eq(decode('[true,false]', 'x')[2], false)
+  for _, bad in ipairs({ '+1', '01', '1.', '.5', '-', '1e', '1e+', '--1', '0x10', 'truex', 'nan', 'Infinity' }) do
+    rejects(bad)
+  end
+end)
+
 case('action and binding JSON parse; onDown names a real export', function()
   local action = parse('mod/lua/ge/extensions/core/input/actions/ballmgTrainer.json').ballmgTrainer_toggle
   assert(action, 'ballmgTrainer_toggle action')
   eq(action.ctx, 'tlua')
-  assert(action.title ~= '' and action.desc ~= '', 'title and desc')
+  for _, k in ipairs({ 'title', 'desc' }) do
+    assert(type(action[k]) == 'string' and action[k] ~= '', k .. ' is a non-empty string')
+  end
   local fn = action.onDown:match('^extensions%.ballmgTrainer%.(%w+)%(%)$')
   assert(fn, 'onDown shape: ' .. action.onDown)
   eq(type(freshExt()[fn]), 'function', 'extension exports ' .. fn)

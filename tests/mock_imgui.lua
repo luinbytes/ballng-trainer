@@ -15,7 +15,13 @@
 --       the default in `defaults` below (false for widgets, true for Begin/BeginChild1).
 --   mock.flip(label, ptr)   -- ready-made script function: flips ptr[0], returns true (changed)
 --   mock.setTo(v)           -- ready-made script function: sets ptr[0] = v, returns true
---   mock.balanced()         -- true when every Begin/End-style pair and push/pop pair matches
+--   mock.balanced()         -- true when every End*/Pop*/ChannelsMerge matched the most recently
+--                           -- opened scope of its kind in proper nesting order and nothing is left
+--                           -- open; otherwise false plus a reason (the first violation, or what is
+--                           -- still open). Scopes: window, child, group, combo, id, channels as a
+--                           -- nested stack; style color and style var as counted stacks.
+--                           -- Begin/BeginChild1 always open a scope; BeginCombo only when it
+--                           -- returns true.
 --
 -- Any ui_imgui member that is not defined here raises an error, so a typo'd or nonexistent
 -- API name in arc.lua fails the test instead of silently returning nil.
@@ -72,9 +78,39 @@ local enums = {
   'Cond_FirstUseEver',
 }
 
-local pairsOf = { { 'Begin', 'End' }, { 'BeginChild1', 'EndChild' }, { 'BeginGroup', 'EndGroup' },
-  { 'PushStyleColor2', 'PopStyleColor' }, { 'PushID1', 'PopID' },
-  { 'ImDrawList_ChannelsSplit', 'ImDrawList_ChannelsMerge' } }
+-- Scope tracking. Openers push a kind; closers must match the top of the stack.
+local openers = { Begin = 'window', BeginChild1 = 'child', BeginGroup = 'group', BeginCombo = 'combo',
+  PushID1 = 'id', ImDrawList_ChannelsSplit = 'channels' }
+local closers = { End = 'window', EndChild = 'child', EndGroup = 'group', EndCombo = 'combo',
+  PopID = 'id', ImDrawList_ChannelsMerge = 'channels' }
+local styleOf = { PushStyleColor2 = 'color', PushStyleVar1 = 'var', PushStyleVar2 = 'var',
+  PopStyleColor = 'color', PopStyleVar = 'var' }
+
+local function violate(msg) if not mock.violation then mock.violation = msg end end
+
+local function track(name, args, result)
+  local kind = openers[name]
+  if kind then
+    if name ~= 'BeginCombo' or result then mock.stack[#mock.stack + 1] = kind end
+    return
+  end
+  kind = closers[name]
+  if kind then
+    local top = mock.stack[#mock.stack]
+    if top == kind then mock.stack[#mock.stack] = nil
+    else violate(name .. ' while ' .. (top and ('innermost open scope is ' .. top) or 'no scope is open')) end
+    return
+  end
+  kind = styleOf[name]
+  if kind then
+    if name:sub(1, 3) == 'Pus' then mock.style[kind] = mock.style[kind] + 1
+    else
+      local n = args[1] or 1
+      if n > mock.style[kind] then violate(name .. '(' .. n .. ') with only ' .. mock.style[kind] .. ' pushed') end
+      mock.style[kind] = math.max(0, mock.style[kind] - n)
+    end
+  end
+end
 
 local api = {}
 
@@ -90,7 +126,8 @@ local function make(name)
     local q = mock.queue[name]
     local r
     if q and #q > 0 then r = table.remove(q, 1) else r = defaults[name] end
-    if type(r) == 'function' then return r(...) end
+    if type(r) == 'function' then r = r(...) end
+    track(name, args, r)
     return r
   end
 end
@@ -99,9 +136,9 @@ for _, n in ipairs(functions) do api[n] = make(n) end
 api.PopStyleColor, api.PopStyleVar = make('PopStyleColor'), make('PopStyleVar')
 for i, n in ipairs(enums) do api[n] = i end
 
--- BeginCombo is only closed with EndCombo when it returned true; Begin/BeginChild always pair.
 function mock.reset()
   mock.counts, mock.calls, mock.queue = {}, {}, {}
+  mock.stack, mock.violation, mock.style = {}, nil, { color = 0, var = 0 }
 end
 
 function mock.script(name, result)
@@ -115,13 +152,10 @@ function mock.flip(_, ptr) ptr[0] = not ptr[0] return true end
 function mock.setTo(v) return function(_, ptr) ptr[0] = v return true end end
 
 function mock.balanced()
-  local c = mock.counts
-  for _, p in ipairs(pairsOf) do
-    if (c[p[1]] or 0) ~= (c[p[2]] or 0) then return false, p[1] .. '/' .. p[2] end
-  end
-  if (c.PushStyleVar1 or 0) + (c.PushStyleVar2 or 0) ~= (c.PopStyleVar or 0) then
-    return false, 'PushStyleVar/PopStyleVar'
-  end
+  if mock.violation then return false, mock.violation end
+  if #mock.stack > 0 then return false, 'still open: ' .. table.concat(mock.stack, ', ') end
+  if mock.style.color ~= 0 then return false, mock.style.color .. ' style colors still pushed' end
+  if mock.style.var ~= 0 then return false, mock.style.var .. ' style vars still pushed' end
   return true
 end
 

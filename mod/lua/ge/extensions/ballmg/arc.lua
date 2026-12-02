@@ -6,11 +6,40 @@
 --
 -- All widget state lives in caller-owned plain tables; imgui pointers are created and read back
 -- inside each call. `ui_imgui` is read lazily so this file loads under plain luajit with a mock.
+--
+-- arc.sidebar(items, state) returns `page, visible`. `visible` is false when the content child is
+-- clipped, so callers may skip drawing the page; the child is still opened and arc.window closes it.
+--
+-- Every scope a widget opens (child, PushID, group, channel split, combo, style push) is recorded on
+-- an unwind stack and removed when it closes normally. If anything raises inside arc.window's body,
+-- arc.window closes the leftovers in reverse order before ending the window and re-raising.
 
 local arc = {}
 
 -- Lazy proxy: resolves the global at call time, never at require time.
 local im = setmetatable({}, { __index = function(_, k) return ui_imgui[k] end })
+
+-- Unwind stack: parallel arrays of closer function and its single argument (no per-call closures).
+local uFn, uArg, uN = {}, {}, 0
+
+local function opened(fn, arg) uN = uN + 1 uFn[uN], uArg[uN] = fn, arg end
+local function closed() uFn[uN], uArg[uN] = nil, nil uN = uN - 1 end
+
+-- Run closers newest-first until `depth` remain. A failing closer must not hide the others.
+local function unwind(depth)
+  while uN > depth do
+    local fn, arg = uFn[uN], uArg[uN]
+    closed()
+    pcall(fn, arg)
+  end
+end
+
+local function endChild() im.EndChild() end
+local function endGroup() im.EndGroup() end
+local function endCombo() im.EndCombo() end
+local function popID() im.PopID() end
+local function popColors(n) im.PopStyleColor(n) end
+local function mergeChannels(dl) im.ImDrawList_ChannelsMerge(dl) end
 
 local function rgb(r, g, b, a) return { r / 255, g / 255, b / 255, a or 1 } end
 
@@ -48,7 +77,7 @@ arc.theme = {
 
 local function v4(c) return im.ImVec4(c[1], c[2], c[3], c[4]) end
 
-local function styleColors()
+local function buildColors()
   local c = arc.theme.colors
   return {
     { im.Col_Text, c.text }, { im.Col_TextDisabled, c.muted },
@@ -70,7 +99,7 @@ local function styleColors()
   }
 end
 
-local function styleVars()
+local function buildVars()
   local t = arc.theme
   return {
     { im.StyleVar_WindowRounding, t.rounding }, { im.StyleVar_ChildRounding, t.rounding },
@@ -84,8 +113,17 @@ local function styleVars()
   }
 end
 
+-- Built on first use (ui_imgui enums only exist at call time) and reused every frame, so the theme
+-- is read once. Pushes and pops use the stored list lengths.
+local colorList, varList
+
+local function styleLists()
+  if not colorList then colorList, varList = buildColors(), buildVars() end
+  return colorList, varList
+end
+
 function arc.pushStyle()
-  local colors, vars = styleColors(), styleVars()
+  local colors, vars = styleLists()
   for _, e in ipairs(colors) do im.PushStyleColor2(e[1], v4(e[2])) end
   for _, e in ipairs(vars) do
     if type(e[2]) == 'table' then im.PushStyleVar2(e[1], im.ImVec2(e[2][1], e[2][2]))
@@ -94,12 +132,10 @@ function arc.pushStyle()
 end
 
 function arc.popStyle()
-  im.PopStyleVar(#styleVars())
-  im.PopStyleColor(#styleColors())
+  local colors, vars = styleLists()
+  im.PopStyleVar(#vars)
+  im.PopStyleColor(#colors)
 end
-
--- Number of children opened by arc.sidebar that arc.window still has to close.
-local contentOpen = 0
 
 function arc.window(title, state, bodyFn)
   if state.open == false then return end
@@ -115,10 +151,9 @@ function arc.window(title, state, bodyFn)
   local visible = im.Begin(title, openPtr, flags)
   im.PopStyleVar(1)
   local ok, err = true, nil
-  contentOpen = 0
+  local depth = uN
   if visible then ok, err = pcall(bodyFn) end
-  for _ = 1, contentOpen do im.EndChild() end
-  contentOpen = 0
+  unwind(depth)  -- content children on success, every scope the body left open on error
   im.End()
   arc.popStyle()
   if openPtr[0] == false then state.open = false end
@@ -133,33 +168,42 @@ function arc.sidebar(items, state)
   if not found then page = items[1] and items[1].id end
 
   im.PushStyleColor2(im.Col_ChildBg, v4(t.colors.header))
+  opened(popColors, 1)
   -- Padding is applied by hand: ImGui gives a child zero padding when ChildBorderSize is 0.
-  if im.BeginChild1('##arc_sidebar', im.ImVec2(t.sidebarWidth, 0), true) then
+  local sidebarVisible = im.BeginChild1('##arc_sidebar', im.ImVec2(t.sidebarWidth, 0), true)
+  opened(endChild)
+  if sidebarVisible then
     im.SetCursorPosY(t.padding)
     im.Indent(t.padding)
     local rowW = im.GetContentRegionAvail().x - t.padding
     for _, it in ipairs(items) do
       local selected = it.id == page
       im.PushID1(it.id)
-      if selected then im.PushStyleColor2(im.Col_Text, v4(t.colors.accent)) end
+      opened(popID)
+      if selected then im.PushStyleColor2(im.Col_Text, v4(t.colors.accent)) opened(popColors, 1) end
       if im.Selectable1(it.label, selected, 0, im.ImVec2(rowW, t.rowHeight)) then page = it.id end
-      if selected then im.PopStyleColor(1) end
+      if selected then im.PopStyleColor(1) closed() end
       im.PopID()
+      closed()
     end
   end
   im.EndChild()
+  closed()
   im.PopStyleColor(1)
+  closed()
   state.page = page
 
   im.SameLine(0, 0)
-  im.BeginChild1('##arc_content', im.ImVec2(0, 0), true)
+  local contentVisible = im.BeginChild1('##arc_content', im.ImVec2(0, 0), true)
+  opened(endChild)
   -- Inner child inset by the theme padding (left, top, right, bottom) holds the page content.
   local p = t.padding
   im.SetCursorPos(im.ImVec2(p, p))
   local avail = im.GetContentRegionAvail()
-  im.BeginChild1('##arc_content_inner', im.ImVec2(avail.x - p, avail.y - p), false)
-  contentOpen = 2
-  return page
+  local innerVisible = im.BeginChild1('##arc_content_inner', im.ImVec2(avail.x - p, avail.y - p), false)
+  opened(endChild)
+  -- Both children stay open for arc.window to close.
+  return page, (contentVisible and innerVisible) and true or false
 end
 
 function arc.header(title)
@@ -179,26 +223,31 @@ function arc.card(title, bodyFn)
   local width = im.GetContentRegionAvail().x
   -- Two channels so the background is painted behind content whose height is unknown yet.
   im.ImDrawList_ChannelsSplit(dl, 2)
+  opened(mergeChannels, dl)
   im.ImDrawList_ChannelsSetCurrent(dl, 1)
   im.BeginGroup()
+  opened(endGroup)
   im.PushID1(title)
+  opened(popID)
   im.Indent(t.padding)
   im.Dummy(im.ImVec2(1, t.padding / 2))
   im.TextColored(v4(t.colors.accent), '%s', title)
   im.Separator()
   im.Spacing()
-  local ok, err = pcall(bodyFn)
+  bodyFn()
   im.Dummy(im.ImVec2(1, t.padding / 2))
   im.Unindent(t.padding)
   im.PopID()
+  closed()
   im.EndGroup()
+  closed()
   local p1 = im.ImVec2(p0.x + width, im.GetItemRectMax().y)
   im.ImDrawList_ChannelsSetCurrent(dl, 0)
   im.ImDrawList_AddRectFilled(dl, p0, p1, im.GetColorU322(v4(t.colors.surface)), t.rounding)
   im.ImDrawList_AddRect(dl, p0, p1, im.GetColorU322(v4(t.colors.border)), t.rounding)
   im.ImDrawList_ChannelsMerge(dl)
+  closed()
   im.Spacing()
-  if not ok then error(err, 0) end
 end
 
 -- Label on the left, control of `ctrlW` pixels pinned to the right edge of the row.
@@ -208,11 +257,13 @@ local function row(label, ctrlW, drawControl)
   local right = x0 + im.GetContentRegionAvail().x - t.padding
   local labelW = im.CalcTextSize(label).x
   im.PushID1(label)
+  opened(popID)
   im.AlignTextToFramePadding()
   im.Text(label)
   im.SameLine(math.max(right - ctrlW, x0 + labelW + 8), 0)
   local result = drawControl()
   im.PopID()
+  closed()
   return result
 end
 
@@ -241,10 +292,12 @@ function arc.dropdown(label, tbl, key, options)
     im.SetNextItemWidth(w)
     local picked = false
     if im.BeginCombo('##v', current or '') then
+      opened(endCombo)
       for _, opt in ipairs(options) do
         if im.Selectable1(opt, opt == current) then tbl[key] = opt picked = true end
       end
       im.EndCombo()
+      closed()
     end
     return picked
   end)
