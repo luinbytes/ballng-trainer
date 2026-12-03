@@ -176,12 +176,16 @@ case('invincibility blocks engine lock-up, tire deflation, punctures, and fire, 
   eq(world.deflated, 1, 'deflation restored')
 end)
 
-case('driver input during autopilot disables the AI and re-sends the held inputs', function(car)
+case('only the brake during autopilot disables the AI, and the held inputs are re-sent', function(car)
   input.lastInputs['local'] = { throttle = 0, brake = 0, steering = 0 }
   car.watchTakeover(true)
   car.updateGFX(1 / 60)
   eq(world.aiMode, nil, 'AI untouched without input')
   input.lastInputs['local'].throttle = 1
+  input.lastInputs['local'].steering = -1
+  car.updateGFX(1 / 60)
+  eq(world.aiMode, nil, 'throttle and steering do not take over')
+  input.lastInputs['local'].brake = 1
   car.updateGFX(1 / 60)
   eq(world.aiMode, 'disabled', 'AI mode')
   local resent
@@ -190,9 +194,29 @@ case('driver input during autopilot disables the AI and re-sends the held inputs
   eq(resent.source, 'local', 'event source')
   assert(world.geCommands[1]:find('onAutopilotReleased(7, "driver")', 1, true), 'menu notified: ' .. tostring(world.geCommands[1]))
   world.aiMode = nil
-  input.lastInputs['local'].throttle = 0
+  input.lastInputs['local'].brake = 0
   car.updateGFX(1 / 60)
   eq(world.aiMode, nil, 'watch ends after takeover')
+end)
+
+case('a broken AI throttle model is reset while watching, a healthy one is left alone', function(car)
+  local resets = 0
+  local throttleAccModel = { weight = 0.3, bias = -0.1, reset = function(self) self.weight, self.bias = 0.3, -0.1 resets = resets + 1 end }
+  local throttleAccModelSmoother = { state = 0, reset = function(self) self.state = 0 end }
+  local function throttleBrakeController() return throttleAccModel, throttleAccModelSmoother end
+  ai.updateGFX = function() return throttleBrakeController() end
+  input.lastInputs['local'] = {}
+  car.watchTakeover(true)
+  car.updateGFX(1 / 60)
+  eq(resets, 0, 'healthy model kept')
+  throttleAccModel.bias = -math.huge
+  throttleAccModelSmoother.state = 0 / 0
+  car.updateGFX(1 / 60)
+  eq(resets, 1, 'broken model reset')
+  eq(throttleAccModel.bias, -0.1, 'bias back to its start')
+  eq(throttleAccModelSmoother.state, 0, 'smoother back to 0')
+  ai.updateGFX = nil
+  car.watchTakeover(false)
 end)
 
 case('the menu is told when the AI stops by itself', function(car)
@@ -216,6 +240,40 @@ case('a GPS autodrive waiting for its next route part is not a stop, but driver 
   car.watchTakeover(true)
   car.updateGFX(1 / 60)
   assert(world.geCommands[2] and world.geCommands[2]:find('onAutopilotReleased(7, "ai")', 1, true), 'a plain watch reports the stop again')
+end)
+
+case('while watching, gearbox mode calls post no shifter message and repeats are skipped', function(car)
+  local calls, posted = {}, {}
+  local main = { gearboxBehavior = 'realistic' }
+  _G.guihooks = { messageForSeatedPlayers = function(message) posted[#posted + 1] = message.category end }
+  function main.setGearboxMode(behavior)
+    calls[#calls + 1] = behavior
+    main.gearboxBehavior = behavior
+    guihooks.messageForSeatedPlayers({ category = 'vehicle.shiftermode' })
+    guihooks.messageForSeatedPlayers({ category = 'other' })
+  end
+  _G.controller = { mainController = main }
+  local original = main.setGearboxMode
+  input.lastInputs['local'] = {}
+  car.watchTakeover(true)
+  main.setGearboxMode('arcade')
+  main.setGearboxMode('arcade')
+  main.setGearboxMode('arcade')
+  eq(#calls, 1, 'only the real change goes through')
+  main.setGearboxMode('realistic')
+  eq(#calls, 2, 'the restore after the AI stops still goes through')
+  eq(table.concat(posted, ','), 'other,other', 'only the shifter message is dropped')
+  car.watchTakeover(true)
+  eq(#calls, 2, 'watching again keeps one wrapper')
+  car.watchTakeover(false)
+  eq(main.setGearboxMode, original, 'restored when the watch ends')
+  car.watchTakeover(true)
+  input.lastInputs['local'].brake = 1
+  car.updateGFX(1 / 60)
+  eq(main.setGearboxMode, original, 'restored on driver takeover')
+  _G.controller = nil
+  car.watchTakeover(true)
+  car.watchTakeover(false)
 end)
 
 case('trick names and points count spins, flips, rolls, and the multiplier', function(car)

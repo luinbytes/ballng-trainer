@@ -13,7 +13,7 @@ local function case(name, fn)
   game.install()
   _G.beamngEarth_api, _G.gameplay_traffic = nil, nil
   package.loaded['beamngEarth/gps'], package.loaded['beamngEarth/places'] = nil, nil
-  package.loaded['ge/extensions/beamnglfun/earth'] = nil
+  package.loaded['ge/extensions/beamnglfun/earth'], package.loaded['ge/extensions/beamnglfun/autopilot'] = nil, nil
   local ok, err = pcall(fn)
   if ok then print('PASS ' .. name) else failures = failures + 1 print('FAIL ' .. name .. ': ' .. tostring(err)) end
 end
@@ -66,6 +66,13 @@ local function texts()
   return list
 end
 
+-- The value an arc.field row with `label` drew this frame, or nil.
+-- Searches from the end so a page header with the same text (World, GPS) is skipped.
+local function fieldValue(label)
+  local list = texts()
+  for i = #list - 1, 1, -1 do if list[i] == label then return list[i + 1] end end
+end
+
 local function countErrors()
   local errors = { n = 0 }
   _G.log = function(level, _, message)
@@ -95,10 +102,10 @@ local function installFakeEarth()
     gpsSetRoute = function(points) fake.route, fake.gpsState = points, { planning = true } return true end,
     teleport = function(lat, lon) fake.teleport = { lat, lon } return true end,
   }
-  fake.gps = { AUTO_AGGRESSION = 0.3 }
+  fake.gps = {}
   function fake.gps.setAutodrive(isOn) fake.isAutodriving = isOn return isOn end
   function fake.gps.autodrive() return fake.isAutodriving end
-  function fake.gps.retryAutodrive() end
+  function fake.gps.aiCommand(ids) return 'drive(' .. table.concat(ids or {}, ',') .. ')' end
   package.loaded['beamngEarth/gps'] = fake.gps
   return fake
 end
@@ -106,10 +113,10 @@ end
 case('every page draws with balanced scopes, its header, and the Live card', function()
   local menu = openMenu()
   local cards = {
-    Car = 'Live, Actions, Modifiers, Fun stuff',
+    Car = 'Live, Actions, Modifiers, Tricks, Fun stuff',
     Drive = 'Live, Autopilot, Target vehicle, Modes, Driving style, Track',
     GPS = 'Live, BeamNG.Earth',
-    World = 'Live, Other vehicles, ESP, Gravity, Simulation, Time of day',
+    World = 'Live, Other vehicles, Overlays, Gravity, Simulation, Time of day',
     Spawn = 'Live, Filter, Vehicles',
     Keys = 'Live, Bindings',
   }
@@ -128,15 +135,14 @@ case('the Live card shows vehicle info on every page, or No vehicle', function()
   for _, page in ipairs(PAGES) do
     selectPage(menu, page)
     frame(menu)
-    local lines = texts()
-    eq(lines[2], 'Gavril D-Series - D10', page .. ' vehicle label')
-    assert(lines[3]:find('km/h   top'), page .. ' speed line: ' .. lines[3])
-    assert(lines[4]:find('vehicles   gravity'), page .. ' world line: ' .. lines[4])
+    eq(fieldValue('Vehicle'), 'Gavril D-Series - D10', page .. ' vehicle label')
+    assert(fieldValue('Speed'):find('km/h   top'), page .. ' speed line: ' .. fieldValue('Speed'))
+    assert(fieldValue('World'):find('vehicles   sim'), page .. ' world line: ' .. fieldValue('World'))
   end
   game.player = nil
   mock.reset()
   frame(menu, 'Car')
-  eq(texts()[2], 'No vehicle')
+  eq(fieldValue('Vehicle'), 'none')
 end)
 
 case('page selection persists across frames and across close and open', function()
@@ -543,15 +549,17 @@ case('a landed trick adds points and plays the sound; a bail adds nothing', func
   eq(plays, 1, 'sound only on the landing')
   mock.reset()
   frame(menu, 'Car')
-  local info
-  for _, c in ipairs(mock.calls) do
-    if c.name == 'TextUnformatted' and c.args[1]:find('Trick score') then info = c.args[1] end
-  end
-  assert(info and info:find('Trick score 600', 1, true) and info:find('Bail!', 1, true), tostring(info))
+  eq(fieldValue('Score'), '600   best jump 600', 'score')
+  eq(fieldValue('Last'), 'Bail! Air 2.0 s', 'last trick')
 end)
 
 local function lastQueued(veh) return veh.queued[#veh.queued] or '' end
 local function has(text, part) if not text:find(part, 1, true) then error('missing ' .. part .. ' in: ' .. text, 2) end end
+
+-- Runs the menu for `seconds` of real time in autopilot check steps.
+local function runFor(menu, seconds)
+  for _ = 1, math.ceil(seconds / 0.5) do menu.onUpdate(0.5, 0.5) end
+end
 
 case('every Drive page control calls its handler', function()
   local menu = openMenu('Drive')
@@ -577,22 +585,26 @@ case('every Drive page control calls its handler', function()
   end
   mock.reset()
   frame(menu)
-  has(table.concat(texts(), '|'), 'Autopilot: Drive every road')
+  eq(fieldValue('Mode'), 'Drive every road', 'mode row')
+  has(lastQueued(game.player), "ai.driveInLane(\"on\") ai.setSpeedMode('legal')")
 
   mock.scriptLabel('SliderFloat', '##Aggression', mock.setTo(0.8))
   frame(menu)
   mock.script('IsItemDeactivatedAfterEdit', true) -- Aggression
   frame(menu)
   has(lastQueued(game.player), 'ai.setAggression(0.800000)')
-  mock.scriptLabel('SliderFloat', '##Speed limit (km/h, 0 = none)', mock.setTo(72))
+  mock.scriptLabel('Checkbox', '##Follow posted limits', mock.flip)
+  frame(menu)
+  has(lastQueued(game.player), "ai.setSpeedMode('off')")
+  mock.scriptLabel('SliderFloat', '##Speed cap (km/h, 0 = none)', mock.setTo(72))
   frame(menu)
   mock.script('IsItemDeactivatedAfterEdit', false) -- Aggression
-  mock.script('IsItemDeactivatedAfterEdit', true)  -- Speed limit
+  mock.script('IsItemDeactivatedAfterEdit', true)  -- Speed cap
   frame(menu)
   has(lastQueued(game.player), "ai.setSpeedMode('limit') ai.setSpeed(20.000000)")
   mock.scriptLabel('Checkbox', '##Drive in lane', mock.flip)
   frame(menu)
-  has(lastQueued(game.player), 'ai.driveInLane("on")')
+  has(lastQueued(game.player), 'ai.driveInLane("off")')
   mock.scriptLabel('Checkbox', '##Avoid cars', mock.flip)
   frame(menu)
   has(lastQueued(game.player), 'ai.setAvoidCars("off")')
@@ -659,10 +671,11 @@ end)
 case('speed limit slider stores whole km/h: 0.6 applies a 1 km/h limit', function()
   local menu = openMenu('Drive')
   mock.scriptLabel('Button', 'Roam', true)
+  mock.scriptLabel('Checkbox', '##Follow posted limits', mock.flip)
   frame(menu)
-  mock.scriptLabel('SliderFloat', '##Speed limit (km/h, 0 = none)', mock.setTo(0.6))
+  mock.scriptLabel('SliderFloat', '##Speed cap (km/h, 0 = none)', mock.setTo(0.6))
   mock.script('IsItemDeactivatedAfterEdit', false) -- Aggression
-  mock.script('IsItemDeactivatedAfterEdit', true)  -- Speed limit
+  mock.script('IsItemDeactivatedAfterEdit', true)  -- Speed cap
   frame(menu)
   has(lastQueued(game.player), string.format("ai.setSpeedMode('limit') ai.setSpeed(%f)", 1 / 3.6))
 end)
@@ -674,11 +687,8 @@ case('new Car controls: Trick points toggles scoring and Reset score clears it',
   frame(menu)
   mock.reset()
   frame(menu)
-  local info
-  for _, c in ipairs(mock.calls) do
-    if c.name == 'TextUnformatted' and c.args[1]:find('Trick score') then info = c.args[1] end
-  end
-  eq(info, 'Trick score 0   best 0   ', 'score reset')
+  eq(fieldValue('Score'), '0   best jump 0', 'score reset')
+  eq(fieldValue('Last'), '-', 'last trick reset')
   mock.scriptLabel('Checkbox', '##Trick points', mock.flip)
   frame(menu)
   eq(lastPushedState(game.player).tricks, false, 'tricks off')
@@ -711,8 +721,8 @@ case('new World controls: AI follow, ESP toggle, lines, and range', function()
   end
   eq(next({ 'Checkbox', '##ESP: boxes and labels on other vehicles' }, mock.flip), 12, 'box edges')
   eq(next({ 'Checkbox', '##Lines' }, mock.flip), 13, 'box plus a tracer')
-  eq(next({ 'SliderFloat', '##ESP range (m)' }, mock.setTo(20)), 0, 'range applies without a release, clamped to 50 m')
-  eq(next({ 'SliderFloat', '##ESP range (m)' }, mock.setTo(100)), 13, 'back in range')
+  eq(next({ 'SliderFloat', '##ESP and arrow range (m)' }, mock.setTo(20)), 0, 'range applies without a release, clamped to 50 m')
+  eq(next({ 'SliderFloat', '##ESP and arrow range (m)' }, mock.setTo(100)), 13, 'back in range')
   menu.toggleEsp()
   eq(next(), 0, 'toggleEsp turns it off')
 end)
@@ -752,14 +762,14 @@ case('Drive there routes through the stops to the typed coordinates with the men
   eq(fake.route[1].lat, 60.2, 'stop first')
   eq(fake.route[2].lon, 23.8, 'destination last')
   eq(fake.isAutodriving, true, 'autodrive on')
-  eq(fake.gps.AUTO_AGGRESSION, 0.5, 'menu aggression')
   has(lastQueued(game.player), 'watchTakeover(true, true)')
+  has(fake.gps.aiCommand({ 'a', 'b' }), 'drive(a,b) ai.setAggression(0.500000)')
   mock.reset()
   frame(menu)
-  local lines = table.concat(texts(), '|')
-  has(lines, 'Autopilot: GPS route')
-  has(lines, 'You: 60.16952, 24.93545|GPS: planning the route')
-  has(lines, '1. 60.20000, 24.90000')
+  eq(fieldValue('Mode'), 'GPS route', 'mode')
+  eq(fieldValue('You'), '60.16952, 24.93545', 'position')
+  eq(fieldValue('GPS'), 'planning the route', 'gps')
+  eq(fieldValue('Stop 1'), '60.20000, 24.90000', 'stop')
   balanced()
 end)
 
@@ -772,7 +782,9 @@ case('the driver taking over, arrival, and BeamNG.Earth ending it all release th
   eq(fake.isAutodriving, true, 'on')
   menu.onAutopilotReleased(1, 'driver')
   eq(fake.isAutodriving, false, 'driver input turns the autodrive off')
-  eq(fake.gps.AUTO_AGGRESSION, 0.3, 'defaults restored')
+  mock.reset()
+  frame(menu)
+  eq(fieldValue('Status'), 'You took control.', 'status')
   menu.toggleAutopilot()
   eq(fake.isAutodriving, true, 'resumed')
   menu.onBeamNGEarthRouteArrived({ lat = 1, lon = 2 })
@@ -782,10 +794,11 @@ case('the driver taking over, arrival, and BeamNG.Earth ending it all release th
   has(table.concat(texts(), '|'), 'Arrived.')
   menu.toggleAutopilot()
   fake.isAutodriving = false
-  frame(menu)
+  runFor(menu, 0.5)
   mock.reset()
   frame(menu)
   has(table.concat(texts(), '|'), 'BeamNG.Earth ended the autodrive')
+  eq(fieldValue('Mode'), 'off', 'released')
 end)
 
 case('bad coordinates and teleport show their result on the GPS page', function()
@@ -810,13 +823,19 @@ case('bad coordinates and teleport show their result on the GPS page', function(
   has(table.concat(texts(), '|'), 'No GPS destination.')
 end)
 
--- Runs the menu for `seconds` of real time in avoidance-check steps.
-local function runFor(menu, seconds)
-  for _ = 1, math.ceil(seconds / 0.5) do menu.onUpdate(0.5, 0.5) end
+-- Traffic data with police ids 2 and 3 and the player's pursuit level, as gameplay_traffic keeps it.
+local function installTraffic()
+  local traffic = { [1] = { roleName = 'standard', pursuit = { mode = 0 } }, [3] = { roleName = 'police' },
+    [4] = { roleName = 'standard' } }
+  _G.gameplay_traffic = { getTrafficData = function() return traffic end }
+  return traffic[1].pursuit
 end
 
-case('avoid cops flees from the nearest police car and resumes once it is far away', function()
+local AVOID_COPS = '##Avoid cops (no speeding near, flee chases)'
+
+case('avoid cops keeps the posted limit near police, flees a pursuit, and resumes after it', function()
   local menu = openMenu('Drive')
+  game.player.vel = vec3(15, 0, 0)
   local cop = game.addVehicle(2)
   cop.partConfig = 'vehicles/fullsize/police.pc'
   cop.pos = { x = 400, y = 0, z = 0 }
@@ -825,16 +844,21 @@ case('avoid cops flees from the nearest police car and resumes once it is far aw
   local disguised = game.addVehicle(4)
   disguised.partConfig = 'vehicles/fullsize/police.pc'
   disguised.pos = { x = 30, y = 0, z = 0 }
-  _G.gameplay_traffic = { getTrafficData = function()
-    return { [3] = { roleName = 'police' }, [4] = { roleName = 'standard' } }
-  end }
+  local pursuit = installTraffic()
   mock.scriptLabel('Button', 'Roam', true)
   frame(menu)
-  mock.scriptLabel('Checkbox', '##Avoid cops (flee police within 120 m)', mock.flip)
+  mock.scriptLabel('Checkbox', AVOID_COPS, mock.flip)
   frame(menu)
   runFor(menu, 1)
-  has(lastQueued(game.player), "ai.setMode('random')")
+  has(lastQueued(game.player), 'ai.setAggression(0.500000)') -- the settings resent by the toggle, nothing else
   cop.pos = { x = 100, y = 0, z = 0 }
+  runFor(menu, 0.5)
+  eq(lastQueued(game.player), "ai.setSpeedMode('legal') ai.setParameters({awarenessForceCoef = 0.900000})", 'no speeding near police, wide berth')
+  mock.reset()
+  frame(menu)
+  eq(fieldValue('Police'), '100 m away, keeping the limit', 'near row')
+  assert(not lastQueued(game.player):find('flee', 1, true), 'no flight without a pursuit')
+  pursuit.mode = 1
   runFor(menu, 0.5)
   has(lastQueued(game.player), "ai.setMode('flee') ai.setTargetObjectID(2) ai.setAvoidCars('on')")
   trafficCop.pos = { x = 50, y = 0, z = 0 }
@@ -842,36 +866,136 @@ case('avoid cops flees from the nearest police car and resumes once it is far aw
   eq(lastQueued(game.player), 'ai.setTargetObjectID(3)', 'switches to the nearer traffic police car')
   mock.reset()
   frame(menu)
-  has(table.concat(texts(), '|'), 'Autopilot: Roam, fleeing police 50 m away')
+  eq(fieldValue('Mode'), 'Roam', 'mode while fleeing')
+  eq(fieldValue('Police'), 'chase, fleeing, 50 m away', 'fleeing row')
   cop.pos, trafficCop.pos = { x = 1000, y = 0, z = 0 }, { x = 1000, y = 0, z = 0 }
+  runFor(menu, 6)
+  eq(lastQueued(game.player), 'ai.setTargetObjectID(3)', 'keeps fleeing while the pursuit lasts')
+  pursuit.mode = 0
   runFor(menu, 4)
   eq(lastQueued(game.player), 'ai.setTargetObjectID(3)', 'still fleeing before 5 s clear')
   runFor(menu, 1.5)
   has(lastQueued(game.player), "ai.setMode('random')")
   has(lastQueued(game.player), 'watchTakeover(true)')
+  pursuit.mode = -1
+  runFor(menu, 0.5)
+  has(lastQueued(game.player), "ai.setMode('disabled')")
+  mock.reset()
+  frame(menu)
+  eq(fieldValue('Mode'), 'off', 'busted stops the autopilot')
+  eq(fieldValue('Status'), 'Busted: the police stopped the car.', 'busted status')
 end)
 
-case('avoid cops pauses the GPS autodrive while fleeing and turns it back on after', function()
+case('avoid cops pauses the GPS autodrive during a pursuit and turns it back on after', function()
   local fake = installFakeEarth()
   fake.gpsState = { remaining = 5000, eta = 300 }
   local menu = openMenu('Drive')
+  game.player.vel = vec3(15, 0, 0)
   local cop = game.addVehicle(2)
   cop.partConfig = 'vehicles/fullsize/police.pc'
   cop.pos = { x = 60, y = 0, z = 0 }
-  mock.scriptLabel('Checkbox', '##Avoid cops (flee police within 120 m)', mock.flip)
+  local pursuit = installTraffic()
+  mock.scriptLabel('Checkbox', AVOID_COPS, mock.flip)
   frame(menu)
   selectPage(menu, 'GPS')
   mock.scriptLabel('Button', 'Drive to map GPS', true)
   frame(menu)
   runFor(menu, 0.5)
+  eq(fake.isAutodriving, true, 'a police car without a pursuit only slows the autodrive')
+  has(fake.gps.aiCommand({ 'a' }), "ai.setSpeedMode('legal')")
+  pursuit.mode = 2
+  runFor(menu, 0.5)
   eq(fake.isAutodriving, false, 'autodrive paused')
   has(lastQueued(game.player), "ai.setMode('flee')")
   runFor(menu, 2)
   has(lastQueued(game.player), "ai.setMode('flee')") -- not released while paused
+  pursuit.mode = 0
   cop.pos = { x = 2000, y = 0, z = 0 }
   runFor(menu, 5.5)
   eq(fake.isAutodriving, true, 'autodrive back on')
   has(lastQueued(game.player), 'watchTakeover(true, true)')
+end)
+
+case('a stuck car is rewound first, moved to the last road when stuck again, and the AI resumes', function()
+  local menu = openMenu('Drive')
+  mock.scriptLabel('Button', 'Roam', true)
+  frame(menu)
+  runFor(menu, 11.5)
+  assert(not lastQueued(game.player):find('recovery', 1, true), 'not stuck before 12 s')
+  runFor(menu, 0.5)
+  has(lastQueued(game.player), 'recovery.startRecovering()')
+  has(game.player.queued[#game.player.queued - 1], 'watchTakeover(false)')
+  runFor(menu, 3)
+  eq(lastQueued(game.player), 'recovery.stopRecovering()', 'rewind ends')
+  runFor(menu, 1.5)
+  has(lastQueued(game.player), "ai.setMode('random')")
+  mock.reset()
+  frame(menu)
+  eq(fieldValue('Status'), 'Freed a stuck car.', 'status')
+  runFor(menu, 12)
+  assert(game.find('teleportToLastRoad'), 'second recovery within a minute goes to the last road')
+  runFor(menu, 1.5)
+  has(lastQueued(game.player), "ai.setMode('random')")
+  table.clear(game.log)
+  game.player.vel = vec3(10, 0, 0)
+  runFor(menu, 20)
+  eq(game.find('teleportToLastRoad'), nil, 'a moving car is left alone')
+end)
+
+case('paused physics never counts as stuck', function()
+  local menu = openMenu('Drive')
+  mock.scriptLabel('Button', 'Roam', true)
+  frame(menu)
+  for _ = 1, 60 do menu.onUpdate(0.5, 0) end
+  assert(not lastQueued(game.player):find('recovery', 1, true), lastQueued(game.player))
+end)
+
+case('Car actions: Jump hops the car and Flip upright stands it up without a repair', function()
+  local menu = openMenu('Car')
+  mock.scriptLabel('Button', 'Jump', true)
+  frame(menu)
+  local jump = game.find('applyClusterVelocityScaleAdd')
+  eq(jump.args[1], 1, 'player') eq(jump.args[3], 1, 'keeps velocity') eq(jump.args[6], 7, 'straight up')
+  mock.scriptLabel('Button', 'Flip upright', true)
+  frame(menu)
+  local flip = game.find('safeTeleport')
+  eq(flip.args[3].up.z, 1, 'upright') eq(flip.args[8], false, 'no repair')
+  table.clear(game.log)
+  menu.jump()
+  assert(game.find('applyClusterVelocityScaleAdd'), 'jump binding')
+end)
+
+case('World page: police chase buttons and the overlay toggles', function()
+  local menu = openMenu('World')
+  local pursuit
+  _G.gameplay_police = {
+    setPursuitMode = function(mode, id) pursuit = { mode, id } end,
+    evadeVehicle = function(id) pursuit = { 0, id } end,
+  }
+  mock.scriptLabel('Button', 'Start a police chase', true)
+  frame(menu)
+  eq(pursuit[1], 1, 'chase level 1') eq(pursuit[2], 1, 'on the player')
+  mock.scriptLabel('Button', 'Lose the police', true)
+  frame(menu)
+  eq(pursuit[1], 0, 'evaded')
+  _G.map.getMap = function()
+    return { nodes = { n1 = { pos = vec3(0, 0, 0), links = { n2 = { speedLimit = 50 / 3.6 } } }, n2 = { pos = vec3(500, 0, 0), links = {} } } }
+  end
+  mock.scriptLabel('Checkbox', '##Speed limit sign', mock.flip)
+  frame(menu)
+  mock.reset()
+  frame(menu)
+  local signs = 0
+  for _, c in ipairs(mock.calls) do if c.name == 'ImDrawList_AddText1' and c.args[4] == '50' then signs = signs + 1 end end
+  eq(signs, 1, 'sign drawn')
+  local behind = game.addVehicle(2)
+  behind.pos = vec3(450, -100, 0)
+  mock.scriptLabel('Checkbox', '##Arrows to off-screen cars', mock.flip)
+  frame(menu)
+  mock.reset()
+  frame(menu)
+  eq(mock.counts.ImDrawList_AddTriangleFilled, 1, 'arrow to the car behind the camera')
+  balanced()
 end)
 
 case('ESP marks police cars in red with a POLICE label', function()

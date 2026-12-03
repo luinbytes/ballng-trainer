@@ -8,6 +8,9 @@ beam.ng(l) fun: an in-game mod menu for BeamNG.drive 0.40 (single player). It is
 - Page Up / Page Down: climb and descend while fly mode is on.
 - Shift+F3: stop the autopilot, or resume the last autopilot mode.
 - Shift+F4: ESP on or off.
+- Shift+G (hold): grab the vehicle the camera aims at, at any distance, and pull it in front of the camera.
+- Shift+T: throw the grabbed (or aimed-at) vehicle along the camera direction at 60 m/s.
+- Shift+J: jump the car about 2.5 m.
 
 Rebind them on the menu's Keys page (click Change, press the new key, Escape cancels) or under Options > Controls > Bindings, where they are listed as "beam.ng(l) fun: ...".
 
@@ -15,11 +18,11 @@ Rebind them on the menu's Keys page (click Change, press the new key, Escape can
 
 The sidebar's top button collapses it into a narrow icon bar (hover an icon for the page name) and expands it again.
 
-The Live card at the top of every page shows the current vehicle, speed, top speed, 0-100 km/h time, altitude, damage, vehicle count, gravity, and sim speed.
+The Live card at the top of every page shows the current vehicle, speed, top speed, 0-100 km/h time, altitude, damage, vehicle count, and sim speed.
 
 Car page:
 
-- Repair in place, and drop the car at the camera.
+- Repair in place, flip upright (stands the car on its wheels where it is, without repairing it), and drop the car at the camera.
 - Invincible: beams never break or deform, engines and gearboxes cannot lock up or break, tires cannot pop or deflate, and fires are put out. Repair still fixes damage taken before it was turned on.
 - Invisible: hides every mesh of the car.
 - Ghost: the car passes through other objects.
@@ -27,7 +30,7 @@ Car page:
 - Infinite fuel: every energy storage with a capacity (fuel, battery, nitrous) is topped up each frame.
 - Fly: the car hovers and stays level. Throttle and brake move forward and back, steering turns, the fly keys climb and descend.
 - Power (x0.25 to x10) and grip (x0.25 to x5).
-- One-shot actions from the game's fun stuff menu: boost, launch, force field, ignite, extinguish, explode.
+- One-shot actions: jump, plus boost, launch, force field, ignite, extinguish, and explode from the game's fun stuff menu.
 
 The car modifiers follow the player: they are re-applied after a reset or reload, and the previous car goes back to stock when you switch.
 
@@ -36,24 +39,31 @@ Drive page (the game's AI drives your car):
 - Pick a target vehicle from the list, then follow it, chase it, or drive to where it is.
 - Drive to the camera position (fly the free camera somewhere first), or to the end of the route set on the big map.
 - Roam, drive in traffic (lane and speed rules), or drive every road of the map.
-- Aggression, speed limit, drive in lane, and avoid cars apply right away, also while driving.
-- Avoid cops: while the autopilot drives, a police car within 120 m makes it flee from that car (the game's flee AI, with car avoidance on and lane keeping off, so it swerves through traffic and around the police car). It switches to whichever police car is nearest, and once every police car has stayed more than 250 m away for 5 s, the interrupted mode resumes. Police are traffic cars with the police role, plus any car whose config file name contains "police".
+- Driving style applies right away, also while driving: aggression, follow posted limits, speed as a percentage of the posted limit (100 to 300, so up to triple; the AI still brakes for corners because its limit speed mode is a ceiling), a speed cap in km/h, drive in lane, and avoid cars. With avoid cars on, the AI bends its path around other cars harder than stock (`awarenessForceCoef` 0.5 instead of 0.25), so it passes traffic instead of braking behind it.
+- Avoid cops: a police car within 120 m makes the AI keep to the posted limit and give it a wider berth (speeding near police is what starts a pursuit). Once the game's police start a pursuit of you, the AI flees from the nearest police car (the game's flee AI, toward your destination when there is one, car avoidance on, lane keeping off) and switches to whichever police car is nearest. After the pursuit ends and every police car has stayed more than 250 m away for 5 s, the interrupted mode resumes. When the police arrest you, the autopilot stops. Police are traffic cars with the police role, plus any car whose config file name contains "police".
+- Stuck recovery: when the car has moved slower than 1.5 m/s for 12 s of game time, the autopilot runs the game's own animated rewind along the path the car drove (the recover key's rewind) for 3 s and starts driving again. Stuck again within a minute, it moves the car to the last road it drove on, facing the driving direction, instead. Traffic mode is left alone, since it waits at red lights.
 - Record a track by driving it; ending near the start makes it a loop. Race track lets the AI drive it for the set number of laps, and Others race it sends every other vehicle around it, each starting a few points further along.
-- Any throttle, brake, or steering input takes control back immediately, and the keys you hold stay applied. The status line also says when the AI stops by itself (arrived, no route, or no road close enough).
+- Pressing the brake takes control back immediately, and the keys you hold stay applied. Throttle and steering do not end the autopilot. The Mode, Police, and Status rows show what the autopilot is doing and why it stopped (arrived, no route, no road close enough, busted).
+- Signals: the AI only obeys traffic lights in Traffic mode. Routes, GPS drives, and the other modes drive through red lights.
 
 GPS page (needs the [BeamNG.Earth](https://github.com/TecnaGamer/BeamNG.Earth) mod and its level):
 
 - Shows your latitude and longitude, the GPS destination with distance and time left, and the autopilot state.
+- Take over BeamNG.Earth autodrive (on by default): an autodrive started from BeamNG.Earth's own map (M) also becomes the menu's autopilot, so the Drive page style, speed percentage, Avoid cops, stuck recovery, and driver takeover apply to it. Every path BeamNG.Earth gives the AI gets the menu settings appended, which replace its own.
 - Type or paste a latitude, longitude (`36.5785, -118.2923`, as Google Maps copies it), degrees-minutes-seconds (`36 34 42.6 N 118 17 32.3 W`), or an OpenStreetMap or Google Maps link. BeamNG.Earth's own parser reads it, the same one its Places search uses.
 - Drive there: plans a GPS route through the added stops (up to 10) to the typed point and lets BeamNG.Earth's autodrive drive it. Add stop appends the typed point to the stops; Clear stops empties them.
 - Teleport there: BeamNG.Earth's teleport; the world loads around you a few seconds later.
 - Drive to map GPS: the autodrive drives to the destination already set on BeamNG.Earth's map (M).
-- The Drive page aggression and speed limit apply (speed limit 0 keeps the posted limits), Avoid cops pauses the autodrive while fleeing and turns it back on after, and any throttle, brake, or steering input takes control back. The status says when you arrive or BeamNG.Earth ends the autodrive itself (car damaged, GPS cleared).
+- Avoid cops pauses the autodrive while fleeing a pursuit and turns it back on after, and pressing the brake takes control back. The status says when you arrive or BeamNG.Earth ends the autodrive itself (car damaged, GPS cleared).
 
 World page:
 
 - Other vehicles: teleport all of them around you, explode, fling, delete, and set their AI to follow you, chase you, flee, or stop.
-- ESP: a box and a label (name, distance, speed) on every other vehicle within range, visible through walls, with optional lines from your car. The Drive page target is yellow, and police cars are red with a POLICE label.
+- Start a police chase puts every traffic police car on a pursuit of you (needs traffic with police); Lose the police ends it as evaded.
+- Overlays:
+  - ESP: a box and a label (name, distance, speed) on every other vehicle within range, visible through walls, with optional lines from your car. The Drive page target is yellow, and police cars are red with a POLICE label.
+  - Arrows to off-screen cars: an arrow with the distance at the screen edge for every vehicle within range that is outside the view or behind the camera. Police are red with POLICE, the target is yellow.
+  - Speed limit sign: the posted limit of the road under you, at the right edge, with a red number while you are over it.
 - Gravity, simulation speed, and time of day.
 
 Spawn page: filter the model list, pick a model, click a config to spawn it. "Replace current vehicle" swaps your car instead, and Random spawns a random config from the filtered list.
@@ -91,6 +101,9 @@ mod/                                            mod root (what gets installed or
   lua/ge/extensions/beamnglfun/menu.lua         menu window, world and spawn tools (extension beamnglfun_menu)
   lua/ge/extensions/beamnglfun/arc.lua          Arc-styled widget layer the menu draws with
   lua/ge/extensions/beamnglfun/earth.lua        BeamNG.Earth adapter: coordinates, GPS route, autodrive
+  lua/ge/extensions/beamnglfun/autopilot.lua    AI autopilot: modes, speed, police, stuck recovery, Earth takeover
+  lua/ge/extensions/beamnglfun/hud.lua          screen overlays: off-screen car arrows, speed limit sign
+  lua/ge/extensions/beamnglfun/grab.lua         long-range vehicle grabber and throw
   lua/vehicle/extensions/beamnglfun/car.lua     per-car modifiers, flight, tricks, autopilot takeover (vehicle extension beamnglfun_car)
   lua/ge/extensions/core/input/actions/beamnglfun.json
   settings/inputmaps/keyboard_beamnglfun.json   default keys
@@ -105,4 +118,4 @@ tests/run.sh                                    runs tests/*_spec.lua (luajit) a
 tests/run.sh
 ```
 
-The Lua specs run the menu, the Arc widget layer, the BeamNG.Earth adapter, and the vehicle extension under plain LuaJIT against a strict ImGui mock (an unknown ImGui call fails the test) and a small fake of the game globals.
+The Lua specs run the menu, the Arc widget layer, the autopilot, the overlays, the grabber, the BeamNG.Earth adapter, and the vehicle extension under plain LuaJIT against a strict ImGui mock (an unknown ImGui call fails the test) and a small fake of the game globals.

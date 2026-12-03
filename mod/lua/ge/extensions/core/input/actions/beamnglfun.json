@@ -3,5 +3,8 @@
 "beamnglfun_flyUp"     :{"cat":"vehicle", "order": 900, "ctx": "vlua", "onChange": "if beamnglfun_car then beamnglfun_car.setLift(1, VALUE) end", "title": "beam.ng(l) fun: fly up", "desc": "Climb while fly mode is on"},
 "beamnglfun_flyDown"   :{"cat":"vehicle", "order": 901, "ctx": "vlua", "onChange": "if beamnglfun_car then beamnglfun_car.setLift(-1, VALUE) end", "title": "beam.ng(l) fun: fly down", "desc": "Descend while fly mode is on"},
 "beamnglfun_autopilot"  :{"cat":"gameplay", "order": 901, "ctx": "tlua", "onDown": "beamnglfun_menu.toggleAutopilot()", "title": "beam.ng(l) fun: autopilot stop / resume", "desc": "Stop the beam.ng(l) fun autopilot, or resume the last autopilot mode"},
-"beamnglfun_esp"        :{"cat":"gameplay", "order": 902, "ctx": "tlua", "onDown": "beamnglfun_menu.toggleEsp()", "title": "beam.ng(l) fun: ESP on / off", "desc": "Show or hide boxes and labels on other vehicles"}
+"beamnglfun_esp"        :{"cat":"gameplay", "order": 902, "ctx": "tlua", "onDown": "beamnglfun_menu.toggleEsp()", "title": "beam.ng(l) fun: ESP on / off", "desc": "Show or hide boxes and labels on other vehicles"},
+"beamnglfun_grab"       :{"cat":"gameplay", "order": 903, "ctx": "tlua", "onChange": "beamnglfun_menu.setGrab(VALUE > 0.5)", "title": "beam.ng(l) fun: grab vehicle (hold)", "desc": "Hold to pull the vehicle the camera aims at, at any distance, in front of the camera"},
+"beamnglfun_throw"      :{"cat":"gameplay", "order": 904, "ctx": "tlua", "onDown": "beamnglfun_menu.throwGrabbed()", "title": "beam.ng(l) fun: throw vehicle", "desc": "Launch the grabbed or aimed-at vehicle along the camera direction"},
+"beamnglfun_jump"       :{"cat":"vehicle", "order": 902, "ctx": "tlua", "onDown": "beamnglfun_menu.jump()", "title": "beam.ng(l) fun: jump", "desc": "Hop the player vehicle straight up"}
 }

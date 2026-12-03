@@ -483,6 +483,48 @@ case('sameLine puts the next widget on the current row', function()
   eq(mock.calls[firstIndex('Button') + 1].name, 'SameLine')
 end)
 
+case('buttons fill the row with equal widths and return the clicked index', function()
+  local labels = { 'Go', 'Stop', 'Wait' }
+  mock.scriptLabel('Button', 'Stop', true)
+  eq(arc.buttons(labels), 2, 'clicked index')
+  local width = math.floor((400 - arc.theme.padding - 2 * arc.theme.itemGap) / 3)
+  local sizes, sameLines = {}, 0
+  for _, c in ipairs(mock.calls) do
+    if c.name == 'Button' then sizes[#sizes + 1] = c.args[2].x end
+    if c.name == 'SameLine' then sameLines = sameLines + 1 eq(c.args[2], arc.theme.itemGap, 'gap') end
+  end
+  eq(#sizes, 3, 'buttons') eq(sameLines, 2, 'one row')
+  for i = 1, 3 do eq(sizes[i], width, 'equal width ' .. i) end
+  mock.reset()
+  eq(arc.buttons(labels), nil, 'nothing clicked')
+end)
+
+case('buttons fall back to label widths when equal widths would cut a label', function()
+  arc.buttons({ 'A', string.rep('x', 40) })
+  for _, c in ipairs(mock.calls) do
+    if c.name == 'Button' then eq(c.args[2].x, 0, 'sized to the label') end
+  end
+end)
+
+case('field draws a muted label and a right-aligned value in its tone, wrapping a long value', function()
+  arc.field('Mode', 'Roam', 'accent')
+  local label, value = firstIndex('TextUnformatted'), firstIndex('TextUnformatted', firstIndex('TextUnformatted') + 1)
+  eq(mock.calls[label].args[1], 'Mode') eq(mock.calls[value].args[1], 'Roam')
+  local colors = {}
+  for _, c in ipairs(mock.calls) do if c.name == 'PushStyleColor2' then colors[#colors + 1] = c.args[2].x end end
+  eq(colors[1], arc.theme.colors.muted[1], 'muted label')
+  eq(colors[2], arc.theme.colors.accent[1], 'value tone')
+  local sameLine = mock.calls[firstIndex('SameLine')]
+  eq(sameLine.args[1], 400 - arc.theme.padding - #'Roam' * 7, 'value pinned to the right edge')
+  balanced()
+  mock.reset()
+  arc.field('Status', string.rep('long ', 20))
+  eq(mock.counts.SameLine, nil, 'a long value wraps onto its own line')
+  eq(mock.calls[firstIndex('PushTextWrapPos')].args[1], 400 - arc.theme.padding, 'wraps at the right padding')
+  eq(mock.calls[firstIndex('PushStyleColor2', firstIndex('TextUnformatted'))].args[2].x, arc.theme.colors.text[1], 'default tone')
+  balanced()
+end)
+
 case('text is drawn unformatted, wrapped, and optionally muted', function()
   arc.text('100% done %s')
   eq(mock.counts.Text, nil, 'no printf text call')

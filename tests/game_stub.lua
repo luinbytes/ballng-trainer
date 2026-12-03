@@ -136,12 +136,22 @@ function game.install()
     drawLine = function(_, a, b, color) record('drawLine', a, b, color) end,
     drawTextAdvanced = function(_, pos, text) record('drawText', pos, text) end,
   }
-  _G.core_camera = { getPosition = function() return vec3(450, 10, 0) end }
+  -- Camera at (450, 10, 0) looking along +y with a 60 degree vertical field of view.
+  _G.core_camera = {
+    getPosition = function() return vec3(450, 10, 0) end,
+    getForward = function() return vec3(0, 1, 0) end,
+    getRight = function() return vec3(1, 0, 0) end,
+    getUp = function() return vec3(0, 0, 1) end,
+    getFovRad = function() return math.pi / 3 end,
+  }
   _G.guihooks = { message = function(msg, ttl, category) record('message', msg, ttl, category) end }
   game.files = {}
   _G.FS = { fileExists = function(_, path) return game.files[path] == true end }
   _G.Engine = { Audio = { playOnce = function(channel, path) record('playOnce', channel, path) end } }
-  _G.spawn = { safeTeleport = function(...) record('safeTeleport', ...) end }
+  _G.spawn = {
+    safeTeleport = function(...) record('safeTeleport', ...) end,
+    teleportToLastRoad = function(...) record('teleportToLastRoad', ...) end,
+  }
   _G.commands = { dropPlayerAtCamera = function(...) record('dropPlayerAtCamera', ...) end }
   _G.sanitizeVehicleSpawnOptions = function(model, opt) return { model = model, config = opt.config } end
   _G.core_vehicles = {

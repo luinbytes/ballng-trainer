@@ -214,7 +214,8 @@ end
 
 local function lineHeight() return im.GetFrameHeight() + arc.theme.spacing end
 
--- Widest declared row of any page. A row is an array of button labels, {slider = label} or {toggle = label}.
+-- Widest declared row of any page. A row is an array of button labels (a plain or arc.buttons row),
+-- {slider = label} or {toggle = label}.
 local function contentWidth(pages)
   local w = 0
   for _, page in ipairs(pages) do
@@ -550,6 +551,51 @@ end
 function arc.button(label)
   item(buttonWidth(label))
   return im.Button(label) and true or false
+end
+
+-- A row of buttons that fills the card with equal widths when every label fits that width, and
+-- falls back to label-sized buttons in a narrow window, so it needs no more width than a plain row.
+-- Returns the index of the clicked button, or nil.
+function arc.buttons(labels)
+  local gap = arc.theme.itemGap
+  local count = #labels
+  local need, widest = (count - 1) * gap, 0
+  for _, label in ipairs(labels) do
+    local w = buttonWidth(label)
+    need, widest = need + w, math.max(widest, w)
+  end
+  item(need)
+  local equal = math.floor((arc.availWidth() - (count - 1) * gap) / count)
+  local size = im.ImVec2(equal >= widest and equal or 0, 0)
+  local clicked
+  for i, label in ipairs(labels) do
+    if i > 1 then im.SameLine(0, gap) end
+    if im.Button(label, size) then clicked = i end
+  end
+  return clicked
+end
+
+-- Read-only row: a muted label on the left and the value right-aligned in the theme color named
+-- by `tone` (default text). A value too long for the row wraps onto the next line.
+function arc.field(label, value, tone)
+  local t = arc.theme
+  local x0 = im.GetCursorPosX()
+  local avail = arc.availWidth()
+  item(0)
+  pushColor(im.Col_Text, t.colors.muted)
+  im.TextUnformatted(label)
+  popColor()
+  closed()
+  local valueW = textWidth(value)
+  if textWidth(label) + t.itemGap + valueW <= avail then im.SameLine(x0 + avail - valueW, 0) end
+  pushColor(im.Col_Text, t.colors[tone or 'text'])
+  im.PushTextWrapPos(x0 + avail)
+  opened(popTextWrap)
+  im.TextUnformatted(value)
+  im.PopTextWrapPos()
+  closed()
+  popColor()
+  closed()
 end
 
 -- Puts the next widget on the current row (button rows, a text after a button).

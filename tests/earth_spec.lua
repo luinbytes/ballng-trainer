@@ -14,10 +14,13 @@ local function installFakeEarth()
     has = function(name) return name == 'gpsRoute' end,
     inWorld = function() return fake.isInWorld end,
   }
-  fake.gps = { AUTO_AGGRESSION = 0.3, speedOverride = nil }
+  fake.gps = {}
   function fake.gps.setAutodrive(isOn) fake.isAutodriving = isOn return isOn end
   function fake.gps.autodrive() return fake.isAutodriving end
-  function fake.gps.retryAutodrive() fake.retries = fake.retries + 1 end
+  -- gps.lua aiCommand(ids, aggression, brake) returns vehicle Lua that drives the path ids.
+  function fake.gps.aiCommand(ids, aggression, brake)
+    return string.format('drive(%s, %s, %s)', ids and table.concat(ids, ',') or 'nil', tostring(aggression), tostring(brake))
+  end
   package.loaded['beamngEarth/gps'] = fake.gps
   return fake
 end
@@ -33,8 +36,9 @@ case('without BeamNG.Earth every call reports it unavailable', function(earth)
   eq(earth.api(), nil, 'api')
   eq(earth.hasAutodrive(), false, 'hasAutodrive')
   eq(earth.isAutodriving(), false, 'isAutodriving')
-  eq(earth.setAutodrive(true, 0.5), false, 'setAutodrive')
-  eq(earth.setDrivingStyle(0.5), false, 'setDrivingStyle')
+  eq(earth.setAutodrive(true), false, 'setAutodrive')
+  eq(earth.overridePaths(function() return 'x' end), false, 'overridePaths')
+  earth.restorePaths()
 end)
 
 case('the API is used only in its level and only with major version 1', function(earth)
@@ -46,21 +50,40 @@ case('the API is used only in its level and only with major version 1', function
   eq(earth.api(), nil, 'unknown major version')
 end)
 
-case('autodrive applies the driving style and restores the defaults when off', function(earth)
+case('autodrive switches through the gps module', function(earth)
   local fake = installFakeEarth()
-  eq(earth.setAutodrive(true, 0.8, 20), true, 'on')
+  eq(earth.hasAutodrive(), true, 'hasAutodrive')
+  eq(earth.setAutodrive(true), true, 'on')
   eq(fake.isAutodriving, true, 'autodrive on')
-  eq(fake.gps.AUTO_AGGRESSION, 0.8, 'aggression')
-  eq(fake.gps.speedOverride, 20, 'speed')
   eq(earth.isAutodriving(), true, 'isAutodriving')
-  earth.setDrivingStyle(0.4, nil)
-  eq(fake.gps.AUTO_AGGRESSION, 0.4, 'aggression while driving')
-  eq(fake.gps.speedOverride, nil, 'speed 0 keeps the posted limits')
-  eq(fake.retries, 1, 'the path is sent again')
   earth.setAutodrive(false)
-  eq(fake.isAutodriving, false, 'autodrive off')
-  eq(fake.gps.AUTO_AGGRESSION, 0.3, 'aggression restored')
-  eq(fake.gps.speedOverride, nil, 'speed restored')
+  eq(earth.isAutodriving(), false, 'autodrive off')
+end)
+
+case('turning on an autodrive that is already on restarts it, so Earth sends its path again', function(earth)
+  local fake = installFakeEarth()
+  local calls = {}
+  local set = fake.gps.setAutodrive
+  function fake.gps.setAutodrive(isOn) calls[#calls + 1] = isOn return set(isOn) end
+  earth.setAutodrive(true)
+  earth.setAutodrive(true)
+  eq(table.concat({tostring(calls[1]), tostring(calls[2]), tostring(calls[3])}, ','), 'true,false,true', 'calls')
+  eq(fake.isAutodriving, true, 'on at the end')
+end)
+
+case('overridePaths appends the suffix to path commands, wraps once, and restorePaths undoes it', function(earth)
+  local fake = installFakeEarth()
+  local original = fake.gps.aiCommand
+  eq(earth.overridePaths(function(ids) return 'settings(' .. ids[#ids] .. ')' end), true, 'override')
+  eq(fake.gps.aiCommand({ 'a', 'b' }), 'drive(a,b, nil, nil) settings(b)', 'path command')
+  eq(fake.gps.aiCommand(nil, nil, true), 'drive(nil, nil, true)', 'a brake command gets no suffix')
+  local wrapper = fake.gps.aiCommand
+  earth.overridePaths(function() return nil end)
+  eq(fake.gps.aiCommand, wrapper, 'a second override reuses the wrapper')
+  eq(fake.gps.aiCommand({ 'c' }), 'drive(c, nil, nil)', 'a nil suffix leaves the command alone')
+  earth.restorePaths()
+  eq(fake.gps.aiCommand, original, 'restored')
+  eq(fake.gps.beamnglfunOriginalAiCommand, nil, 'no leftover fields')
 end)
 
 case('coordinates parse as decimal degrees without the BeamNG.Earth parser', function(earth)

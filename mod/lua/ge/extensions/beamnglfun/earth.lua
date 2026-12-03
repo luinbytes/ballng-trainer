@@ -23,34 +23,47 @@ local function getGps()
   end
 end
 
-local defaults -- gps values replaced while the autodrive runs with the menu's driving style
-
--- Sets the aggression (0 to 1) and speed (m/s, nil for the posted limits) that the autodrive gives
--- the AI with each path (gps.lua AUTO_AGGRESSION and speedOverride), and has it send the path again
--- so they apply now. Returns false when the autodrive is not available.
-function earth.setDrivingStyle(aggression, speed)
+-- Turns BeamNG.Earth's autodrive on or off. Returns false when it is not available. gps.lua
+-- setAutodrive returns early when the state is unchanged, so an autodrive already on is switched off
+-- first to make Earth plan and send its path again.
+function earth.setAutodrive(isOn)
   local gps = getGps()
   if not gps then return false end
-  defaults = defaults or {aggression = gps.AUTO_AGGRESSION, speed = gps.speedOverride}
-  gps.AUTO_AGGRESSION = aggression
-  gps.speedOverride = speed or defaults.speed
-  if gps.autodrive() and type(gps.retryAutodrive) == "function" then gps.retryAutodrive() end
+  if isOn and gps.autodrive() then gps.setAutodrive(false) end
+  gps.setAutodrive(isOn)
   return true
 end
 
--- Turns the autodrive on with a driving style, or off with BeamNG.Earth's own style restored.
--- Returns false when the autodrive is not available.
-function earth.setAutodrive(isOn, aggression, speed)
+-- The original gps.aiCommand and the suffix function live on the gps table itself, so a reloaded
+-- menu reuses the wrapper instead of wrapping it again.
+local ORIGINAL_KEY, SUFFIX_KEY = "beamnglfunOriginalAiCommand", "beamnglfunPathSuffix"
+
+-- Makes every path command BeamNG.Earth builds for the AI (gps.lua aiCommand, which runs
+-- ai.driveUsingPath in the vehicle) end with suffixFn(ids), when that returns vehicle Lua. The suffix
+-- runs right after Earth's own settings, so it overrides them. Returns false when not available.
+function earth.overridePaths(suffixFn)
   local gps = getGps()
-  if not gps then return false end
-  if isOn then
-    earth.setDrivingStyle(aggression, speed)
-  elseif defaults then
-    gps.AUTO_AGGRESSION, gps.speedOverride = defaults.aggression, defaults.speed
-    defaults = nil
+  if not gps or type(gps.aiCommand) ~= "function" then return false end
+  if not gps[ORIGINAL_KEY] then
+    local original = gps.aiCommand
+    gps[ORIGINAL_KEY] = original
+    gps.aiCommand = function(ids, aggression, brake)
+      local command = original(ids, aggression, brake)
+      local suffixOf = gps[SUFFIX_KEY]
+      local suffix = ids and suffixOf and suffixOf(ids)
+      return suffix and (command .. " " .. suffix) or command
+    end
   end
-  gps.setAutodrive(isOn)
+  gps[SUFFIX_KEY] = suffixFn
   return true
+end
+
+-- Gives BeamNG.Earth its own path command back.
+function earth.restorePaths()
+  local gps = package.loaded["beamngEarth/gps"]
+  if type(gps) == "table" and gps[ORIGINAL_KEY] then
+    gps.aiCommand, gps[ORIGINAL_KEY], gps[SUFFIX_KEY] = gps[ORIGINAL_KEY], nil, nil
+  end
 end
 
 function earth.hasAutodrive() return getGps() ~= nil end

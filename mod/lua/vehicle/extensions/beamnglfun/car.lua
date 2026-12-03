@@ -15,7 +15,8 @@ local YAW_RATE_MAX = 1.6          -- rad/s at full steering
 local YAW_RESPONSE = 6            -- 1/s
 local MIN_HEADING_LENGTH = 0.1    -- below this the nose points almost straight up or down
 local FIRE_CHECK_INTERVAL = 0.5   -- s between checks for burning nodes while invincible
-local TAKEOVER_THRESHOLD = 0.15   -- driver input change that hands control back from the AI
+local TAKEOVER_THRESHOLD = 0.15   -- brake pedal change that hands control back from the AI
+local TAKEOVER_INPUT = "brake"    -- only the brake ends the autopilot, so a steering or throttle nudge does not
 local DRIVER_INPUTS = {"throttle", "brake", "steering", "parkingbrake"}
 
 local TRICK_MIN_AIR_TIME = 0.4    -- s, shorter hops are bumps, not tricks
@@ -39,7 +40,7 @@ local linearAccel, angularAccel = vec3(), vec3()
 local originalDeflateTire
 local originalBreakers = {}       -- device -> {lockUp, onBreak} replaced while invincible
 local fireCheckTimer = 0
-local takeoverBaseline            -- driver input values when the autopilot engaged, nil when not watching
+local takeoverBaseline            -- driver brake value when the autopilot engaged, nil when not watching
 local isAiStopIgnored = false     -- the game engine side drives the AI and may leave it idle between route plans
 local trick                       -- current jump: airTime, roll, pitch, and yaw (rad), nil while grounded
 local trickFwd, trickUp, trickRight = vec3(), vec3(), vec3()
@@ -300,46 +301,106 @@ local function setLift(direction, value)
   if direction > 0 then liftUp = value else liftDown = value end
 end
 
+-- ai.lua switches the gearbox to arcade whenever the AI starts and back to the saved mode when it stops
+-- (ai.lua saveGearboxMode and restoreSavedGearboxMode), and vehicleController's setGearboxBehavior
+-- posts a "shifter mode changed" message on every call. BeamNG.Earth's autodrive stops and starts the
+-- AI between route parts, so the message would repeat all drive long. While the autopilot drives, a
+-- call for the mode already set is skipped and the rest change the mode without the message.
+local SHIFTER_MESSAGE_CATEGORY = "vehicle.shiftermode"
+local originalSetGearboxMode
+local function setGearboxModeSilently(behavior)
+  local postMessage = guihooks.messageForSeatedPlayers
+  guihooks.messageForSeatedPlayers = function(message)
+    if type(message) == "table" and message.category == SHIFTER_MESSAGE_CATEGORY then return end
+    return postMessage(message)
+  end
+  -- The hook must be restored even when the gearbox call fails, or every later message is affected.
+  local isOk, failure = pcall(originalSetGearboxMode, behavior)
+  guihooks.messageForSeatedPlayers = postMessage
+  if not isOk then error(failure, 0) end
+end
+
+local function guardGearboxMessages(isGuarded)
+  local main = controller and controller.mainController
+  if not main then return end
+  if isGuarded and not originalSetGearboxMode and type(main.setGearboxMode) == "function" then
+    originalSetGearboxMode = main.setGearboxMode
+    main.setGearboxMode = function(behavior)
+      if behavior == main.gearboxBehavior then return end
+      setGearboxModeSilently(behavior)
+    end
+  elseif not isGuarded and originalSetGearboxMode then
+    main.setGearboxMode, originalSetGearboxMode = originalSetGearboxMode, nil
+  end
+end
+
 -- Starts or stops watching for driver input while the AI drives this vehicle.
 -- isWatching: true right after the menu engages the autopilot.
 -- shouldIgnoreAiStop: true when game engine Lua feeds the AI its route (BeamNG.Earth's GPS autodrive),
 -- so a disabled AI only means the next route part has not arrived yet.
 local function watchTakeover(isWatching, shouldIgnoreAiStop)
   isAiStopIgnored = shouldIgnoreAiStop == true
+  guardGearboxMessages(isWatching)
   if not isWatching then
     takeoverBaseline = nil
     return
   end
   local driver = input.lastInputs["local"] or {}
-  takeoverBaseline = {}
-  for _, inputName in ipairs(DRIVER_INPUTS) do takeoverBaseline[inputName] = driver[inputName] or 0 end
+  takeoverBaseline = driver[TAKEOVER_INPUT] or 0
 end
 
 local function notifyReleased(reason)
   takeoverBaseline = nil
+  guardGearboxMessages(false)
   obj:queueGameEngineLua(string.format("if beamnglfun_menu then beamnglfun_menu.onAutopilotReleased(%d, %q) end", obj:getId(), reason))
 end
 
--- Any throttle, brake, steering, or handbrake change disables the AI. The AI overwrote the input
--- state every frame, so the driver's current values are sent again to apply keys already held.
--- The AI also turns itself off on arrival or when no road is close enough (ai.lua warningAIDisabled).
+-- A brake change disables the AI. The AI overwrote the input state every frame, so the driver's
+-- current values are sent again to apply keys already held. The AI also turns itself off on arrival
+-- or when no road is close enough (ai.lua warningAIDisabled).
 local function checkTakeover()
   if ai.mode == "disabled" and not isAiStopIgnored then
     notifyReleased("ai")
     return
   end
   local driver = input.lastInputs["local"]
-  if not driver then return end
-  for _, inputName in ipairs(DRIVER_INPUTS) do
-    if math.abs((driver[inputName] or 0) - takeoverBaseline[inputName]) > TAKEOVER_THRESHOLD then
-      ai.setMode("disabled")
-      for _, name in ipairs(DRIVER_INPUTS) do
-        input.event(name, driver[name] or 0, FILTER_KBD, nil, nil, nil, "local")
-      end
-      notifyReleased("driver")
-      return
-    end
+  if not driver or abs((driver[TAKEOVER_INPUT] or 0) - takeoverBaseline) <= TAKEOVER_THRESHOLD then return end
+  ai.setMode("disabled")
+  for _, name in ipairs(DRIVER_INPUTS) do
+    input.event(name, driver[name] or 0, FILTER_KBD, nil, nil, nil, "local")
   end
+  notifyReleased("driver")
+end
+
+local function findUpvalue(fn, name)
+  local index = 1
+  while true do
+    local upvalueName, upvalue = debug.getupvalue(fn, index)
+    if not upvalueName then return nil end
+    if upvalueName == name then return upvalue end
+    index = index + 1
+  end
+end
+
+local function isFinite(number) return number == number and abs(number) ~= math.huge end
+
+-- ai.lua learns a throttle to acceleration line (throttleAccModel, ai.lua:61) and never resets it. A
+-- rewind, teleport, or grab feeds it an acceleration spike that leaves its bias at -inf and its
+-- smoother at NaN, and from then on throttleBrakeController asks for zero throttle on every route.
+-- A broken model is put back to its starting values (common/filters.lua lineFitting:reset).
+local aiUpdateSeen, aiThrottleModel, aiThrottleSmoother
+local function repairAiThrottleModel()
+  local update = ai.updateGFX
+  if update ~= aiUpdateSeen then
+    aiUpdateSeen = update
+    local throttleBrakeController = type(update) == "function" and findUpvalue(update, "throttleBrakeController")
+    aiThrottleModel = throttleBrakeController and findUpvalue(throttleBrakeController, "throttleAccModel")
+    aiThrottleSmoother = throttleBrakeController and findUpvalue(throttleBrakeController, "throttleAccModelSmoother")
+  end
+  if not (aiThrottleModel and aiThrottleSmoother) then return end
+  if isFinite(aiThrottleModel.weight) and isFinite(aiThrottleModel.bias) and isFinite(aiThrottleSmoother.state) then return end
+  aiThrottleModel:reset()
+  aiThrottleSmoother:reset()
 end
 
 local function updateGFX(dt)
@@ -347,7 +408,10 @@ local function updateGFX(dt)
     isReapplyPending = false
     applyAll()
   end
-  if takeoverBaseline then checkTakeover() end
+  if takeoverBaseline then
+    repairAiThrottleModel()
+    checkTakeover()
+  end
   if state.invincible then stopPuncturesAndFire(dt) end
   if state.infiniteFuel then refillStorages() end
   if state.fly and dt > 0 then
