@@ -35,6 +35,9 @@ local RUN_COMMAND = string.format("ai.setAggression(1) ai.setAvoidCars('on') ai.
 -- During a pursuit the car is moved to the last road after chasedSeconds, well inside the 5 s arrest
 -- time, and the slower rewind is skipped.
 local STUCK = {speed = 1.5, seconds = 12, chasedSeconds = 2.5, rewindSeconds = 3, resumeDelay = 1.5, retryWindow = 60}
+-- Police roadblocks stop a chased car, and the last road is behind the block, so a car stuck in a chase
+-- on a BeamNG.Earth route moves to the first route node at least this many m ahead instead.
+local CHASE_SKIP_DISTANCE = 60
 
 autopilot.COP_NEAR_DISTANCE = COP_AVOIDANCE.nearDistance
 
@@ -56,7 +59,7 @@ local stuckTime = 0        -- s of simulated time below STUCK.speed
 local recovery             -- {phase = "rewind" or "settle", timer} while a stuck recovery runs
 local sinceRewind = math.huge -- s of simulated time since the last rewind
 local sentSpeed            -- m/s last sent by the speed controller, nil when it must send again
-local earthPathEnd         -- last road node of the newest path BeamNG.Earth gave the AI
+local earthPath            -- road node ids of the newest path BeamNG.Earth gave the AI
 
 -- With a margin or a cap the controller below sets the speed from the road under the car. Plain posted
 -- limits use the AI's own legal mode, which also slows down ahead of a lower limit.
@@ -87,7 +90,7 @@ end
 -- replace the ones Earth passes to ai.driveUsingPath.
 local function earthPathSuffix(ids)
   if not (active and active.kind == "earth") then return nil end
-  earthPathEnd = ids[#ids]
+  earthPath = ids
   sentSpeed = nil
   if fleeing then return RUN_COMMAND end
   return autopilot.settingsCommand(false) .. (copNearDistance and (" " .. NEAR_POLICE_COMMAND) or "")
@@ -324,6 +327,23 @@ function autopilot.applySettings()
     .. (copNearDistance and (" " .. NEAR_POLICE_COMMAND) or ""))
 end
 
+-- Returns the position and heading of the first node of the newest BeamNG.Earth path that is at least
+-- CHASE_SKIP_DISTANCE m away and in front of the car, or nil.
+local function routePointAhead(veh)
+  if not earthPath then return nil end
+  local pos, forward = vec3(veh:getPosition()), vec3(veh:getDirectionVector())
+  local nodes = map.getMap().nodes
+  for i = 1, #earthPath - 1 do
+    local node, nextNode = nodes[earthPath[i]], nodes[earthPath[i + 1]]
+    if node and nextNode then
+      local offset = node.pos - pos
+      if offset:length() >= CHASE_SKIP_DISTANCE and offset:dot(forward) > 0 then
+        return node.pos, quatFromDir((nextNode.pos - node.pos):normalized(), vec3(0, 0, 1))
+      end
+    end
+  end
+end
+
 -- Frees a car that has not moved for STUCK.seconds and restarts the AI after. Returns true while a
 -- recovery runs. The takeover watch is stopped first so the paused AI does not count as the AI giving up.
 local function updateStuck(veh, elapsedSim)
@@ -352,7 +372,14 @@ local function updateStuck(veh, elapsedSim)
   stuckTime = 0
   if active.kind == "earth" then earth.setAutodrive(false) end
   veh:queueLuaCommand("ai.setMode('disabled') if beamnglfun_car then beamnglfun_car.watchTakeover(false) end")
-  if sinceRewind > STUCK.retryWindow and not fleeing then
+  local skipPos, skipRot
+  if fleeing and active.kind == "earth" then skipPos, skipRot = routePointAhead(veh) end
+  if skipPos then
+    -- spawn.lua safeTeleport(veh, pos, rot, checkOnlyStatics, visibilityPoint, removeTraffic, centeredPosition, resetVehicle)
+    spawn.safeTeleport(veh, skipPos, skipRot, nil, nil, nil, nil, true)
+    recovery = {phase = "settle", timer = STUCK.resumeDelay}
+    status = "Blocked in a chase, moving the car past the block."
+  elseif sinceRewind > STUCK.retryWindow and not fleeing then
     -- vehicle/recovery.lua startRecovering: the animated rewind the recover key does.
     veh:queueLuaCommand("recovery.startRecovering()")
     recovery, sinceRewind = {phase = "rewind", timer = STUCK.rewindSeconds}, 0

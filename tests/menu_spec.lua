@@ -971,6 +971,31 @@ case('avoid cops keeps the GPS autodrive running flat out during a pursuit and r
   has(fake.gps.aiCommand({ 'a' }), "ai.setAggression(0.5")
 end)
 
+case('a car stuck in a chase on a GPS route moves 60 m or more ahead on the route, past a roadblock', function()
+  local fake = installFakeEarth()
+  fake.gpsState = { remaining = 5000, eta = 300 }
+  local nodes = { a = { pos = vec3(0, 10, 0) }, b = { pos = vec3(0, 40, 0) }, c = { pos = vec3(0, 90, 0) }, d = { pos = vec3(0, 140, 0) } }
+  map.getMap = function() return { nodes = nodes } end
+  local menu = openMenu('Drive')
+  local cop = game.addVehicle(2)
+  cop.partConfig = 'vehicles/fullsize/police.pc'
+  cop.pos = { x = 10, y = 0, z = 0 }
+  local pursuit = installTraffic()
+  pursuit.mode = 2
+  mock.scriptLabel('Checkbox', AVOID_COPS, mock.flip)
+  frame(menu)
+  selectPage(menu, 'GPS')
+  mock.scriptLabel('Button', 'Drive to map GPS', true)
+  frame(menu)
+  fake.gps.aiCommand({ 'a', 'b', 'c', 'd' })
+  runFor(menu, 3)
+  local teleport = game.find('safeTeleport')
+  assert(teleport, 'moved along the route')
+  eq(teleport.args[2].y, 90, 'first route node at least 60 m ahead')
+  eq(teleport.args[8], true, 'repaired on the way')
+  assert(not game.find('teleportToLastRoad'), 'not back behind the block')
+end)
+
 case('a car stuck during a pursuit goes to the last road after 2.5 s, without the rewind', function()
   local menu = openMenu('Drive')
   local cop = game.addVehicle(2)
