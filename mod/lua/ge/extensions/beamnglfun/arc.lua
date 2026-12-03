@@ -317,6 +317,13 @@ arc.icons = {
     line(dl, cx - r, cy, cx + r, cy, col, th)
     line(dl, cx, cy, cx, cy + r, col, th)
   end,
+  gps = function(dl, x, y, s, col, th)
+    local cx, cy, r = x + s * 0.5, y + s * 0.38, s * 0.28
+    im.ImDrawList_AddCircle(dl, P(cx, cy), r, col, 0, th)
+    im.ImDrawList_AddCircleFilled(dl, P(cx, cy), s * 0.1, col, 0)
+    line(dl, cx - r * 0.8, cy + r * 0.6, cx, y + s * 0.95, col, th)
+    line(dl, cx + r * 0.8, cy + r * 0.6, cx, y + s * 0.95, col, th)
+  end,
   world = function(dl, x, y, s, col, th)
     local cx, cy, r = x + s * 0.5, y + s * 0.5, s * 0.45
     im.ImDrawList_AddCircle(dl, P(cx, cy), r, col, 0, th)

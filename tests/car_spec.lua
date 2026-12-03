@@ -204,6 +204,20 @@ case('the menu is told when the AI stops by itself', function(car)
   eq(world.aiMode, nil, 'no extra setMode call')
 end)
 
+case('a GPS autodrive waiting for its next route part is not a stop, but driver input still is', function(car)
+  input.lastInputs['local'] = { brake = 0 }
+  car.watchTakeover(true, true)
+  ai.mode = 'disabled'
+  car.updateGFX(1 / 60)
+  eq(#world.geCommands, 0, 'idle AI is not reported')
+  input.lastInputs['local'].brake = 1
+  car.updateGFX(1 / 60)
+  assert(world.geCommands[1] and world.geCommands[1]:find('onAutopilotReleased(7, "driver")', 1, true), tostring(world.geCommands[1]))
+  car.watchTakeover(true)
+  car.updateGFX(1 / 60)
+  assert(world.geCommands[2] and world.geCommands[2]:find('onAutopilotReleased(7, "ai")', 1, true), 'a plain watch reports the stop again')
+end)
+
 case('trick names and points count spins, flips, rolls, and the multiplier', function(car)
   local name, points = car.describeTrick(1.5, 0, 0, 0)
   eq(name, 'Air 1.5 s', 'air only name')

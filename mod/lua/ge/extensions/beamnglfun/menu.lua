@@ -7,6 +7,7 @@ M.dependencies = {"ui_imgui", "core_jobsystem", "core_funstuff"}
 
 local im = ui_imgui
 local arc = require("ge/extensions/beamnglfun/arc")
+local earth = require("ge/extensions/beamnglfun/earth")
 local max, floor, pi, cos, sin, random = math.max, math.floor, math.pi, math.cos, math.sin, math.random
 
 local WINDOW_TITLE = "beam.ng(l) fun"
@@ -40,6 +41,13 @@ local TRACK_POINT_SPACING = 8      -- m between recorded track points
 local TRACK_LOOP_DISTANCE = 30     -- m, a recording that ends this close to its start becomes a loop
 local TRACK_STAGGER_POINTS = 3     -- track points between the start positions of racing vehicles
 local ROAD_SEARCH_RADIUS = 1000    -- m around a destination to look for a road node
+
+-- A police car within nearDistance m makes the autopilot flee. When every police car has stayed beyond
+-- clearDistance m for clearSeconds, the interrupted mode resumes. Distances are checked every checkInterval s.
+local COP_AVOIDANCE = {nearDistance = 120, clearDistance = 250, clearSeconds = 5, checkInterval = 0.5}
+local AVOID_COPS_LABEL = string.format("Avoid cops (flee police within %d m)", COP_AVOIDANCE.nearDistance)
+local COORDINATE_LENGTH = 160      -- characters, long enough for a pasted map link
+local EARTH_STOPS_MAX = 10         -- BeamNG.Earth routes through at most 10 waypoints plus the destination (gps.lua MAX_VIA)
 
 local ESP_RANGE_MIN, ESP_RANGE_MAX = 50, 3000
 -- Box corners as signs along the bounding box axes, and the 12 edges as corner index pairs.
@@ -89,9 +97,17 @@ local lapsValue = im.FloatPtr(3)
 local isDrivingInLane = im.BoolPtr(false)
 local isAvoidingCars = im.BoolPtr(true)
 local autopilotTargetId
-local activeAutopilot      -- {label, vehicleId} while the AI drives the player vehicle
-local lastAutopilot        -- {label, buildCommand} for resuming with the toggle key
+local activeAutopilot      -- {label, vehicleId, buildCommand, isEarth} while the AI drives the player vehicle
+local lastAutopilot        -- {label, buildCommand, isEarth} for resuming with the toggle key
 local autopilotStatus = ""
+local isAvoidingCops = im.BoolPtr(false)
+local fleeingCop           -- {id, distance} of the police car the autopilot flees from, nil when not fleeing
+local copClearTime = 0     -- s every police car has stayed beyond clearDistance while fleeing
+local copCheckTimer = 0
+
+local coordinateText = im.ArrayChar(COORDINATE_LENGTH, "")
+local earthStops = {}      -- array of {lat, lon}, driven in order before the typed destination
+local earthStatus = ""
 local trackPoints = {}     -- array of {x, y, z}
 local isRecordingTrack = false
 
@@ -232,8 +248,18 @@ local function buildAiSettings(isTraffic)
   return command .. " ai.setSpeedMode('off')"
 end
 
+-- The Drive page speed limit in m/s for BeamNG.Earth's autodrive, or nil to keep its posted limits.
+local function getEarthSpeed()
+  return speedLimitValue[0] >= 1 and speedLimitValue[0] / MS_TO_KMH or nil
+end
+
+local function setEarthAutodrive(isOn)
+  earth.setAutodrive(isOn, aggressionValue[0], getEarthSpeed())
+end
+
 -- buildCommand returns the vehicle Lua that starts the AI, or nil and a reason.
-local function engageAutopilot(label, buildCommand)
+-- isEarth: BeamNG.Earth's GPS autodrive feeds the AI from game engine Lua; buildCommand turns it on.
+local function engageAutopilot(label, buildCommand, isEarth)
   local veh = getPlayerVehicle(0)
   if not veh then
     autopilotStatus = "No vehicle."
@@ -244,26 +270,35 @@ local function engageAutopilot(label, buildCommand)
     autopilotStatus = reason
     return
   end
-  veh:queueLuaCommand(command .. " extensions.load('beamnglfun_car') beamnglfun_car.watchTakeover(true)")
-  activeAutopilot = {label = label, vehicleId = veh:getId()}
-  lastAutopilot = {label = label, buildCommand = buildCommand}
+  if activeAutopilot and activeAutopilot.isEarth and not isEarth then setEarthAutodrive(false) end
+  veh:queueLuaCommand(command .. " extensions.load('beamnglfun_car') beamnglfun_car.watchTakeover(true"
+    .. (isEarth and ", true)" or ")"))
+  activeAutopilot = {label = label, vehicleId = veh:getId(), buildCommand = buildCommand, isEarth = isEarth}
+  lastAutopilot = {label = label, buildCommand = buildCommand, isEarth = isEarth}
   autopilotStatus = ""
+  fleeingCop, copClearTime = nil, 0
+end
+
+-- Forgets the active autopilot without touching the AI, after the vehicle or BeamNG.Earth ended it.
+local function releaseAutopilot(status)
+  if activeAutopilot and activeAutopilot.isEarth then setEarthAutodrive(false) end
+  activeAutopilot, fleeingCop, autopilotStatus = nil, nil, status
 end
 
 local function stopAutopilot()
   if not activeAutopilot then return end
   local veh = getObjectByID(activeAutopilot.vehicleId)
+  releaseAutopilot("")
   if veh then
     veh:queueLuaCommand("ai.setMode('disabled') if beamnglfun_car then beamnglfun_car.watchTakeover(false) end")
   end
-  activeAutopilot = nil
 end
 
 local function toggleAutopilot()
   if activeAutopilot then
     stopAutopilot()
   elseif lastAutopilot then
-    engageAutopilot(lastAutopilot.label, lastAutopilot.buildCommand)
+    engageAutopilot(lastAutopilot.label, lastAutopilot.buildCommand, lastAutopilot.isEarth)
   end
 end
 
@@ -271,8 +306,154 @@ end
 -- by itself (reason "ai": arrived, no route, or no road close enough).
 local function onAutopilotReleased(vehicleId, reason)
   if activeAutopilot and activeAutopilot.vehicleId == vehicleId then
-    activeAutopilot = nil
-    autopilotStatus = reason == "driver" and "You took control." or "The AI stopped: arrived, no route, or no road nearby."
+    releaseAutopilot(reason == "driver" and "You took control." or "The AI stopped: arrived, no route, or no road nearby.")
+  end
+end
+
+-- BeamNG.Earth event (api.lua EVENTS.routeArrived): its autodrive brakes at the destination and turns off.
+local function onBeamNGEarthRouteArrived()
+  if activeAutopilot and activeAutopilot.isEarth then
+    local veh = getObjectByID(activeAutopilot.vehicleId)
+    if veh then veh:queueLuaCommand("if beamnglfun_car then beamnglfun_car.watchTakeover(false) end") end
+    releaseAutopilot("Arrived.")
+  end
+end
+
+-- BeamNG.Earth also ends its autodrive on its own when the car is badly damaged or the GPS is cleared.
+local function checkEarthAutodrive()
+  if fleeingCop or earth.isAutodriving() then return end
+  local veh = getObjectByID(activeAutopilot.vehicleId)
+  if veh then veh:queueLuaCommand("if beamnglfun_car then beamnglfun_car.watchTakeover(false) end") end
+  releaseAutopilot("BeamNG.Earth ended the autodrive: car damaged, GPS cleared, or level left.")
+end
+
+local function buildEarthDrive()
+  local api = earth.api()
+  if not api then return nil, "Load the BeamNG.Earth level first." end
+  if not earth.hasAutodrive() then return nil, "This BeamNG.Earth version has no autodrive the menu can use." end
+  if not api.gps() then return nil, "No GPS destination. Type coordinates or set one on the map (M)." end
+  setEarthAutodrive(true)
+  return ""
+end
+
+-- Returns the typed coordinates as {lat, lon}, or nil after setting earthStatus.
+local function readCoordinates()
+  local text = ffi.string(coordinateText)
+  if text:match("^%s*$") then
+    earthStatus = "Type a latitude, longitude first."
+    return
+  end
+  local lat, lon = earth.parseCoordinates(text)
+  if not lat then
+    earthStatus = "Coordinates: " .. tostring(lon) .. "."
+    return
+  end
+  return {lat = lat, lon = lon}
+end
+
+local function addEarthStop()
+  if #earthStops >= EARTH_STOPS_MAX then
+    earthStatus = string.format("At most %d stops.", EARTH_STOPS_MAX)
+    return
+  end
+  local stop = readCoordinates()
+  if stop then
+    earthStops[#earthStops + 1] = stop
+    earthStatus = ""
+  end
+end
+
+-- Routes through the stops to the typed destination (or to the last stop when the field is empty),
+-- then lets BeamNG.Earth's autodrive drive it.
+local function driveEarthRoute()
+  local api = earth.api()
+  if not api then return end
+  local route = {}
+  for i, stop in ipairs(earthStops) do route[i] = stop end
+  if not ffi.string(coordinateText):match("^%s*$") then
+    local destination = readCoordinates()
+    if not destination then return end
+    route[#route + 1] = destination
+  end
+  if #route == 0 then
+    earthStatus = "Type a latitude, longitude or add stops first."
+    return
+  end
+  local ok, reason = api.gpsSetRoute(route)
+  if not ok then
+    earthStatus = "GPS: " .. tostring(reason or "route not accepted") .. "."
+    return
+  end
+  earthStatus = ""
+  engageAutopilot("GPS route", buildEarthDrive, true)
+end
+
+local function teleportToCoordinates()
+  local api = earth.api()
+  local destination = api and readCoordinates()
+  if not destination then return end
+  local ok, reason = api.teleport(destination.lat, destination.lon)
+  earthStatus = ok and "Teleporting. The world loads around you in a few seconds." or ("Teleport: " .. tostring(reason) .. ".")
+end
+
+local function isPoliceVehicle(veh, trafficData)
+  local trafficEntry = trafficData and trafficData[veh:getId()]
+  if trafficEntry then return trafficEntry.roleName == "police" end
+  -- Police cars spawned by hand are not traffic, so their config file name is the only hint.
+  return (veh.partConfig or ""):lower():find("police", 1, true) ~= nil
+end
+
+local function getTrafficData()
+  return gameplay_traffic and gameplay_traffic.getTrafficData()
+end
+
+-- Returns the nearest police vehicle other than the player and its distance from origin, or nil.
+local function findNearestCop(origin)
+  local trafficData = getTrafficData()
+  local nearest, nearestDistance
+  forEachOtherVehicle(function(veh)
+    if isPoliceVehicle(veh, trafficData) then
+      local distance = vec3(veh:getPosition()):distance(origin)
+      if not nearestDistance or distance < nearestDistance then nearest, nearestDistance = veh, distance end
+    end
+  end)
+  return nearest, nearestDistance
+end
+
+-- Flee mode plans roads away from the target vehicle (ai.lua fleePlan); car avoidance and leaving
+-- the lane let it swerve around traffic and the police car itself.
+local function startFleeing(veh, cop, distance)
+  if activeAutopilot.isEarth then setEarthAutodrive(false) end
+  veh:queueLuaCommand(string.format(
+    "ai.setMode('flee') ai.setTargetObjectID(%d) ai.setAvoidCars('on') ai.driveInLane('off') ai.setSpeedMode('off')",
+    cop:getId()))
+  fleeingCop, copClearTime = {id = cop:getId(), distance = distance}, 0
+end
+
+-- Applies COP_AVOIDANCE while the autopilot drives.
+local function updateCopAvoidance(dtReal)
+  copCheckTimer = copCheckTimer + dtReal
+  if copCheckTimer < COP_AVOIDANCE.checkInterval then return end
+  local elapsed = copCheckTimer
+  copCheckTimer = 0
+  local veh = getObjectByID(activeAutopilot.vehicleId)
+  if not veh then return end
+  local cop, distance = findNearestCop(vec3(veh:getPosition()))
+  if not fleeingCop then
+    if cop and distance <= COP_AVOIDANCE.nearDistance then startFleeing(veh, cop, distance) end
+    return
+  end
+  if cop and distance <= COP_AVOIDANCE.clearDistance then
+    copClearTime = 0
+    if cop:getId() ~= fleeingCop.id and distance <= COP_AVOIDANCE.nearDistance then
+      veh:queueLuaCommand(string.format("ai.setTargetObjectID(%d)", cop:getId()))
+    end
+    fleeingCop = {id = cop:getId(), distance = distance}
+    return
+  end
+  copClearTime = copClearTime + elapsed
+  if copClearTime >= COP_AVOIDANCE.clearSeconds then
+    engageAutopilot(activeAutopilot.label, activeAutopilot.buildCommand, activeAutopilot.isEarth)
   end
 end
 
@@ -403,9 +584,10 @@ end
 -- Draws a box, a label, and optionally a line from the player for every other vehicle in range.
 local function drawEsp()
   espColors = espColors or {
-    box = ColorF(0.2, 1, 0.4, 1), target = ColorF(1, 0.8, 0.1, 1),
+    box = ColorF(0.2, 1, 0.4, 1), target = ColorF(1, 0.8, 0.1, 1), police = ColorF(1, 0.25, 0.25, 1),
     text = ColorF(1, 1, 1, 1), textBackground = ColorI(0, 0, 0, 160),
   }
+  local trafficData = getTrafficData()
   local playerId = be:getPlayerVehicleID(0)
   local player = getPlayerVehicle(0)
   local origin = player and vec3(player:getPosition())
@@ -415,11 +597,12 @@ local function drawEsp()
       local oobb = veh:getSpawnWorldOOBB()
       local distance = origin and vec3(oobb:getCenter()):distance(origin) or 0
       if distance <= range then
-        local color = vid == autopilotTargetId and espColors.target or espColors.box
+        local isPolice = isPoliceVehicle(veh, trafficData)
+        local color = vid == autopilotTargetId and espColors.target or isPolice and espColors.police or espColors.box
         local center, axisZ = drawVehicleBox(oobb, color)
         local vx, vy, vz = veh:getVelocityXYZ()
-        local text = string.format("%s  %.0f m  %.0f km/h", getVehicleLabel(veh), distance,
-          math.sqrt(vx * vx + vy * vy + vz * vz) * MS_TO_KMH)
+        local text = string.format("%s%s  %.0f m  %.0f km/h", isPolice and "POLICE  " or "", getVehicleLabel(veh),
+          distance, math.sqrt(vx * vx + vy * vy + vz * vz) * MS_TO_KMH)
         debugDrawer:drawTextAdvanced(center + axisZ, text, espColors.text, true, false, espColors.textBackground)
         if origin and isEspTracers[0] then debugDrawer:drawLine(origin, center, color) end
       end
@@ -733,12 +916,22 @@ local function drawWorldPage()
   end)
 end
 
+local function describeAutopilot()
+  local fleeing = fleeingCop and string.format(", fleeing police %.0f m away", fleeingCop.distance) or ""
+  return "Autopilot: " .. (activeAutopilot and activeAutopilot.label or "off") .. fleeing .. "   " .. autopilotStatus
+end
+
 local function drawAutopilotButton(label, buildCommand)
   if arc.button(label) then engageAutopilot(label, buildCommand) end
 end
 
 local function applyAiSettingsNow()
-  local veh = activeAutopilot and getObjectByID(activeAutopilot.vehicleId)
+  if not activeAutopilot or fleeingCop then return end
+  if activeAutopilot.isEarth then
+    earth.setDrivingStyle(aggressionValue[0], getEarthSpeed())
+    return
+  end
+  local veh = getObjectByID(activeAutopilot.vehicleId)
   if veh then veh:queueLuaCommand(buildAiSettings(false)) end
 end
 
@@ -754,9 +947,44 @@ local function drawTargetList()
   end)
 end
 
+local function drawEarthStops()
+  for i, stop in ipairs(earthStops) do arc.text(string.format("%d. %.5f, %.5f", i, stop.lat, stop.lon)) end
+end
+
+local function drawGpsPage()
+  local api = earth.api()
+  if not api then
+    arc.card("BeamNG.Earth", function()
+      arc.text("Load the BeamNG.Earth level to drive to real-world coordinates.", true)
+    end)
+    return
+  end
+  arc.card("Position", function()
+    local lat, lon = api.position()
+    arc.text(string.format("You: %s", lat and string.format("%.5f, %.5f", lat, lon) or "-"))
+    arc.text("GPS: " .. earth.describeGps(api.gps()))
+    arc.text(describeAutopilot())
+  end)
+  arc.card("Destination", function()
+    arc.input("Latitude, longitude", coordinateText, COORDINATE_LENGTH)
+    if arc.button("Drive there") then driveEarthRoute() end
+    arc.sameLine()
+    if arc.button("Add stop") then addEarthStop() end
+    arc.sameLine()
+    if arc.button("Teleport there") then teleportToCoordinates() end
+    drawEarthStops()
+    if arc.button("Drive to map GPS") then engageAutopilot("Map GPS", buildEarthDrive, true) end
+    arc.sameLine()
+    if arc.button("Clear stops") then table.clear(earthStops) end
+    if earthStatus ~= "" then arc.text(earthStatus) end
+    arc.text("Takes 36.5785, -118.2923, degrees-minutes-seconds, or a map link. The Drive page aggression, "
+      .. "speed limit (0 keeps the posted limits), and Avoid cops apply. Throttle, brake, or steering takes control back.", true)
+  end)
+end
+
 local function drawDrivePage()
   arc.card("Autopilot", function()
-    arc.text("Autopilot: " .. (activeAutopilot and activeAutopilot.label or "off") .. "   " .. autopilotStatus)
+    arc.text(describeAutopilot())
     if activeAutopilot then
       if arc.button("Stop") then stopAutopilot() end
     end
@@ -794,6 +1022,7 @@ local function drawDrivePage()
     drawSlider("Speed limit (km/h, 0 = none)", speedLimitValue, 0, SPEED_LIMIT_MAX, "%.0f", applyAiSettingsNow)
     if arc.toggle("Drive in lane", isDrivingInLane) then applyAiSettingsNow() end
     if arc.toggle("Avoid cars", isAvoidingCars) then applyAiSettingsNow() end
+    arc.toggle(AVOID_COPS_LABEL, isAvoidingCops)
   end)
 
   arc.card("Track", function()
@@ -887,6 +1116,9 @@ local PAGES = {
   {id = "drive", label = "Drive", icon = "drive", draw = drawDrivePage, lines = 29, fixed = TARGET_LIST_HEIGHT + 6,
     rows = {{"Follow target", "Chase target", "Drive to target"}, {"Drive to camera", "Drive to map route end"},
       {slider = "Speed limit (km/h, 0 = none)"}}},
+  -- Measured with the BeamNG.Earth level loaded and no stops; each stop adds a line.
+  {id = "gps", label = "GPS", icon = "gps", draw = drawGpsPage, lines = 16,
+    rows = {{"Drive there", "Add stop", "Teleport there"}}},
   {id = "world", label = "World", icon = "world", draw = drawWorldPage, lines = 26,
     rows = {{"Teleport all to me", "Explode", "Fling", "Delete"}, {"AI: follow me", "AI: chase me", "AI: flee", "AI: stop"},
       {toggle = "ESP: boxes and labels on other vehicles"}}},
@@ -921,6 +1153,12 @@ local function drawGuarded(drawFn, ...)
   end
 end
 
+local function updateAutopilot(dtReal)
+  if not activeAutopilot then return end
+  if activeAutopilot.isEarth then checkEarthAutodrive() end
+  if activeAutopilot and isAvoidingCops[0] then updateCopAvoidance(dtReal) end
+end
+
 -- An ESP error turns the ESP off so it is logged once instead of every frame.
 local function updateOverlays()
   if isRecordingTrack then recordTrackPoint() end
@@ -933,9 +1171,16 @@ local function updateOverlays()
   end
 end
 
-local function onUpdate(_, dtSim)
+local function onUpdate(dtReal, dtSim)
   local speed = updatePerformance(dtSim)
   updateOverlays()
+  -- An autopilot error stops the autopilot so it is logged once instead of every frame.
+  local ok, err = pcall(updateAutopilot, dtReal)
+  if not ok then
+    isAvoidingCops[0] = false
+    stopAutopilot()
+    log("E", "beamnglfun", "autopilot update failed, stopping it and turning Avoid cops off: " .. tostring(err))
+  end
   if not isWindowOpen[0] then return end
   -- arc.window closes every scope a failed draw left open before the error reaches drawGuarded.
   drawGuarded(arc.window, WINDOW_TITLE, isWindowOpen, LAYOUT, drawMenu, speed)
@@ -983,6 +1228,7 @@ M.toggleAutopilot = toggleAutopilot
 M.toggleEsp = toggleEsp
 M.onAutopilotReleased = onAutopilotReleased
 M.onTrick = onTrick
+M.onBeamNGEarthRouteArrived = onBeamNGEarthRouteArrived
 M.onUpdate = onUpdate
 M.onExtensionLoaded = onExtensionLoaded
 M.onVehicleSwitched = onVehicleSwitched

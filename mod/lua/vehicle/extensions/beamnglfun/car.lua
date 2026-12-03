@@ -40,6 +40,7 @@ local originalDeflateTire
 local originalBreakers = {}       -- device -> {lockUp, onBreak} replaced while invincible
 local fireCheckTimer = 0
 local takeoverBaseline            -- driver input values when the autopilot engaged, nil when not watching
+local isAiStopIgnored = false     -- the game engine side drives the AI and may leave it idle between route plans
 local trick                       -- current jump: airTime, roll, pitch, and yaw (rad), nil while grounded
 local trickFwd, trickUp, trickRight = vec3(), vec3(), vec3()
 
@@ -301,7 +302,10 @@ end
 
 -- Starts or stops watching for driver input while the AI drives this vehicle.
 -- isWatching: true right after the menu engages the autopilot.
-local function watchTakeover(isWatching)
+-- shouldIgnoreAiStop: true when game engine Lua feeds the AI its route (BeamNG.Earth's GPS autodrive),
+-- so a disabled AI only means the next route part has not arrived yet.
+local function watchTakeover(isWatching, shouldIgnoreAiStop)
+  isAiStopIgnored = shouldIgnoreAiStop == true
   if not isWatching then
     takeoverBaseline = nil
     return
@@ -320,7 +324,7 @@ end
 -- state every frame, so the driver's current values are sent again to apply keys already held.
 -- The AI also turns itself off on arrival or when no road is close enough (ai.lua warningAIDisabled).
 local function checkTakeover()
-  if ai.mode == "disabled" then
+  if ai.mode == "disabled" and not isAiStopIgnored then
     notifyReleased("ai")
     return
   end

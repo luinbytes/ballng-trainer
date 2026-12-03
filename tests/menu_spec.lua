@@ -5,12 +5,15 @@ local mock = require('tests.mock_imgui')
 local game = require('tests.game_stub')
 
 local MENU_PATH = './mod/lua/ge/extensions/beamnglfun/menu.lua'
-local PAGES = { 'Car', 'Drive', 'World', 'Spawn', 'Keys' }
+local PAGES = { 'Car', 'Drive', 'GPS', 'World', 'Spawn', 'Keys' }
 
 local failures = 0
 local function case(name, fn)
   mock.install()
   game.install()
+  _G.beamngEarth_api, _G.gameplay_traffic = nil, nil
+  package.loaded['beamngEarth/gps'], package.loaded['beamngEarth/places'] = nil, nil
+  package.loaded['ge/extensions/beamnglfun/earth'] = nil
   local ok, err = pcall(fn)
   if ok then print('PASS ' .. name) else failures = failures + 1 print('FAIL ' .. name .. ': ' .. tostring(err)) end
 end
@@ -80,11 +83,32 @@ local function lastPushedState(veh)
   return loadstring('return ' .. literal)()
 end
 
+-- Fake BeamNG.Earth in its level: the API extension global and the gps module (api.lua 1.8, gps.lua).
+local function installFakeEarth()
+  local fake = { isAutodriving = false }
+  _G.beamngEarth_api = {
+    version = function() return 1, 8 end,
+    has = function() return true end,
+    inWorld = function() return true end,
+    position = function() return 60.16952, 24.93545 end,
+    gps = function() return fake.gpsState end,
+    gpsSetRoute = function(points) fake.route, fake.gpsState = points, { planning = true } return true end,
+    teleport = function(lat, lon) fake.teleport = { lat, lon } return true end,
+  }
+  fake.gps = { AUTO_AGGRESSION = 0.3 }
+  function fake.gps.setAutodrive(isOn) fake.isAutodriving = isOn return isOn end
+  function fake.gps.autodrive() return fake.isAutodriving end
+  function fake.gps.retryAutodrive() end
+  package.loaded['beamngEarth/gps'] = fake.gps
+  return fake
+end
+
 case('every page draws with balanced scopes, its header, and the Live card', function()
   local menu = openMenu()
   local cards = {
     Car = 'Live, Actions, Modifiers, Fun stuff',
     Drive = 'Live, Autopilot, Target vehicle, Modes, Driving style, Track',
+    GPS = 'Live, BeamNG.Earth',
     World = 'Live, Other vehicles, ESP, Gravity, Simulation, Time of day',
     Spawn = 'Live, Filter, Vehicles',
     Keys = 'Live, Bindings',
@@ -313,6 +337,7 @@ case('an error in a control on each page closes the menu, logs once, and stays b
   local inject = {
     Car = function() mock.scriptLabel('Button', 'Boost', boom) end,
     Drive = function() mock.scriptLabel('Button', 'Follow target', boom) end,
+    GPS = function() installFakeEarth() mock.scriptLabel('Button', 'Drive there', boom) end,
     World = function() mock.scriptLabel('SliderFloat', '##Gravity (m/s2)', boom) end,
     Spawn = function() mock.scriptLabel('Selectable1', 'ETK 800 Series##etk800', boom) end,
     Keys = function() mock.scriptLabel('Button', 'Change###beamnglfun_flyUp', boom) end,
@@ -703,6 +728,164 @@ case('the Keys page lists the autopilot and ESP bindings', function()
   assert(firstIndex('Button', 1, function(c) return c.args[1] == 'Change###beamnglfun_esp' end), 'ESP change button')
 end)
 
+local function typeCoordinates(text)
+  mock.scriptLabel('InputText', '##Latitude, longitude', function(_, buf) ffi.copy(buf, text) return true end)
+end
+
+case('the GPS page asks for the BeamNG.Earth level when it is not loaded', function()
+  local menu = openMenu('GPS')
+  frame(menu)
+  has(table.concat(texts(), '|'), 'Load the BeamNG.Earth level to drive to real-world coordinates.')
+  eq(firstIndex('Button', 1, function(c) return c.args[1] == 'Drive there' end), nil, 'no GPS buttons')
+end)
+
+case('Drive there routes through the stops to the typed coordinates with the menu driving style', function()
+  local fake = installFakeEarth()
+  local menu = openMenu('GPS')
+  typeCoordinates('60.2, 24.9')
+  mock.scriptLabel('Button', 'Add stop', true)
+  frame(menu)
+  typeCoordinates('61.5, 23.8')
+  mock.scriptLabel('Button', 'Drive there', true)
+  frame(menu)
+  eq(#fake.route, 2, 'stop and destination')
+  eq(fake.route[1].lat, 60.2, 'stop first')
+  eq(fake.route[2].lon, 23.8, 'destination last')
+  eq(fake.isAutodriving, true, 'autodrive on')
+  eq(fake.gps.AUTO_AGGRESSION, 0.5, 'menu aggression')
+  has(lastQueued(game.player), 'watchTakeover(true, true)')
+  mock.reset()
+  frame(menu)
+  local lines = table.concat(texts(), '|')
+  has(lines, 'Autopilot: GPS route')
+  has(lines, 'You: 60.16952, 24.93545|GPS: planning the route')
+  has(lines, '1. 60.20000, 24.90000')
+  balanced()
+end)
+
+case('the driver taking over, arrival, and BeamNG.Earth ending it all release the GPS autopilot', function()
+  local fake = installFakeEarth()
+  local menu = openMenu('GPS')
+  fake.gpsState = { remaining = 5000, eta = 300 }
+  mock.scriptLabel('Button', 'Drive to map GPS', true)
+  frame(menu)
+  eq(fake.isAutodriving, true, 'on')
+  menu.onAutopilotReleased(1, 'driver')
+  eq(fake.isAutodriving, false, 'driver input turns the autodrive off')
+  eq(fake.gps.AUTO_AGGRESSION, 0.3, 'defaults restored')
+  menu.toggleAutopilot()
+  eq(fake.isAutodriving, true, 'resumed')
+  menu.onBeamNGEarthRouteArrived({ lat = 1, lon = 2 })
+  has(lastQueued(game.player), 'watchTakeover(false)')
+  mock.reset()
+  frame(menu)
+  has(table.concat(texts(), '|'), 'Arrived.')
+  menu.toggleAutopilot()
+  fake.isAutodriving = false
+  frame(menu)
+  mock.reset()
+  frame(menu)
+  has(table.concat(texts(), '|'), 'BeamNG.Earth ended the autodrive')
+end)
+
+case('bad coordinates and teleport show their result on the GPS page', function()
+  local fake = installFakeEarth()
+  local menu = openMenu('GPS')
+  typeCoordinates('Helsinki')
+  mock.scriptLabel('Button', 'Drive there', true)
+  frame(menu)
+  eq(fake.route, nil, 'no route')
+  mock.reset()
+  frame(menu)
+  has(table.concat(texts(), '|'), 'Coordinates: not a latitude, longitude.')
+  typeCoordinates('-33.8688, 151.2093')
+  mock.scriptLabel('Button', 'Teleport there', true)
+  frame(menu)
+  eq(fake.teleport[1], -33.8688, 'teleport lat')
+  eq(fake.teleport[2], 151.2093, 'teleport lon')
+  mock.scriptLabel('Button', 'Drive to map GPS', true)
+  frame(menu)
+  mock.reset()
+  frame(menu)
+  has(table.concat(texts(), '|'), 'No GPS destination.')
+end)
+
+-- Runs the menu for `seconds` of real time in avoidance-check steps.
+local function runFor(menu, seconds)
+  for _ = 1, math.ceil(seconds / 0.5) do menu.onUpdate(0.5, 0.5) end
+end
+
+case('avoid cops flees from the nearest police car and resumes once it is far away', function()
+  local menu = openMenu('Drive')
+  local cop = game.addVehicle(2)
+  cop.partConfig = 'vehicles/fullsize/police.pc'
+  cop.pos = { x = 400, y = 0, z = 0 }
+  local trafficCop = game.addVehicle(3)
+  trafficCop.pos = { x = 500, y = 0, z = 0 }
+  local disguised = game.addVehicle(4)
+  disguised.partConfig = 'vehicles/fullsize/police.pc'
+  disguised.pos = { x = 30, y = 0, z = 0 }
+  _G.gameplay_traffic = { getTrafficData = function()
+    return { [3] = { roleName = 'police' }, [4] = { roleName = 'standard' } }
+  end }
+  mock.scriptLabel('Button', 'Roam', true)
+  frame(menu)
+  mock.scriptLabel('Checkbox', '##Avoid cops (flee police within 120 m)', mock.flip)
+  frame(menu)
+  runFor(menu, 1)
+  has(lastQueued(game.player), "ai.setMode('random')")
+  cop.pos = { x = 100, y = 0, z = 0 }
+  runFor(menu, 0.5)
+  has(lastQueued(game.player), "ai.setMode('flee') ai.setTargetObjectID(2) ai.setAvoidCars('on')")
+  trafficCop.pos = { x = 50, y = 0, z = 0 }
+  runFor(menu, 0.5)
+  eq(lastQueued(game.player), 'ai.setTargetObjectID(3)', 'switches to the nearer traffic police car')
+  mock.reset()
+  frame(menu)
+  has(table.concat(texts(), '|'), 'Autopilot: Roam, fleeing police 50 m away')
+  cop.pos, trafficCop.pos = { x = 1000, y = 0, z = 0 }, { x = 1000, y = 0, z = 0 }
+  runFor(menu, 4)
+  eq(lastQueued(game.player), 'ai.setTargetObjectID(3)', 'still fleeing before 5 s clear')
+  runFor(menu, 1.5)
+  has(lastQueued(game.player), "ai.setMode('random')")
+  has(lastQueued(game.player), 'watchTakeover(true)')
+end)
+
+case('avoid cops pauses the GPS autodrive while fleeing and turns it back on after', function()
+  local fake = installFakeEarth()
+  fake.gpsState = { remaining = 5000, eta = 300 }
+  local menu = openMenu('Drive')
+  local cop = game.addVehicle(2)
+  cop.partConfig = 'vehicles/fullsize/police.pc'
+  cop.pos = { x = 60, y = 0, z = 0 }
+  mock.scriptLabel('Checkbox', '##Avoid cops (flee police within 120 m)', mock.flip)
+  frame(menu)
+  selectPage(menu, 'GPS')
+  mock.scriptLabel('Button', 'Drive to map GPS', true)
+  frame(menu)
+  runFor(menu, 0.5)
+  eq(fake.isAutodriving, false, 'autodrive paused')
+  has(lastQueued(game.player), "ai.setMode('flee')")
+  runFor(menu, 2)
+  has(lastQueued(game.player), "ai.setMode('flee')") -- not released while paused
+  cop.pos = { x = 2000, y = 0, z = 0 }
+  runFor(menu, 5.5)
+  eq(fake.isAutodriving, true, 'autodrive back on')
+  has(lastQueued(game.player), 'watchTakeover(true, true)')
+end)
+
+case('ESP marks police cars in red with a POLICE label', function()
+  local menu = openMenu()
+  local cop = game.addVehicle(2)
+  cop.partConfig = 'vehicles/fullsize/police.pc'
+  cop.pos = { x = 30, y = 0, z = 0 }
+  menu.toggleEsp()
+  menu.onUpdate(1 / 60, 1 / 60)
+  local line, label = game.find('drawLine'), game.find('drawText')
+  eq(line.args[3].r, 1, 'red box')
+  has(label.args[2], 'POLICE  Gavril')
+end)
+
 local function sidebarWidth()
   local c = mock.calls[firstIndex('BeginChild1', 1, function(x) return x.args[1] == '##arc_sidebar' end)]
   return c.args[2].x
@@ -718,7 +901,7 @@ case('the sidebar collapses to icons, keeps the state across close and open, and
   local menu = openMenu()
   frame(menu)
   eq(sidebarWidth(), 200, 'expanded width')
-  eq(sidebarLabels(), 'Car, Drive, World, Spawn, Keys', 'labels')
+  eq(sidebarLabels(), 'Car, Drive, GPS, World, Spawn, Keys', 'labels')
   mock.scriptLabel('Selectable1', '##arc_sidebar_toggle', true)
   frame(menu)
   mock.reset()
@@ -764,6 +947,7 @@ local function sizes()
 end
 
 case('window size: min fits the widest row, default fits every page, max caps at 1.6x', function()
+  installFakeEarth() -- the GPS page at its full height
   local menu = openMenu()
   frame(menu)
   local min, default, max = sizes()

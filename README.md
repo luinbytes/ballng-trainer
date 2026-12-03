@@ -37,13 +37,23 @@ Drive page (the game's AI drives your car):
 - Drive to the camera position (fly the free camera somewhere first), or to the end of the route set on the big map.
 - Roam, drive in traffic (lane and speed rules), or drive every road of the map.
 - Aggression, speed limit, drive in lane, and avoid cars apply right away, also while driving.
+- Avoid cops: while the autopilot drives, a police car within 120 m makes it flee from that car (the game's flee AI, with car avoidance on and lane keeping off, so it swerves through traffic and around the police car). It switches to whichever police car is nearest, and once every police car has stayed more than 250 m away for 5 s, the interrupted mode resumes. Police are traffic cars with the police role, plus any car whose config file name contains "police".
 - Record a track by driving it; ending near the start makes it a loop. Race track lets the AI drive it for the set number of laps, and Others race it sends every other vehicle around it, each starting a few points further along.
 - Any throttle, brake, or steering input takes control back immediately, and the keys you hold stay applied. The status line also says when the AI stops by itself (arrived, no route, or no road close enough).
+
+GPS page (needs the [BeamNG.Earth](https://github.com/TecnaGamer/BeamNG.Earth) mod and its level):
+
+- Shows your latitude and longitude, the GPS destination with distance and time left, and the autopilot state.
+- Type or paste a latitude, longitude (`36.5785, -118.2923`, as Google Maps copies it), degrees-minutes-seconds (`36 34 42.6 N 118 17 32.3 W`), or an OpenStreetMap or Google Maps link. BeamNG.Earth's own parser reads it, the same one its Places search uses.
+- Drive there: plans a GPS route through the added stops (up to 10) to the typed point and lets BeamNG.Earth's autodrive drive it. Add stop appends the typed point to the stops; Clear stops empties them.
+- Teleport there: BeamNG.Earth's teleport; the world loads around you a few seconds later.
+- Drive to map GPS: the autodrive drives to the destination already set on BeamNG.Earth's map (M).
+- The Drive page aggression and speed limit apply (speed limit 0 keeps the posted limits), Avoid cops pauses the autodrive while fleeing and turns it back on after, and any throttle, brake, or steering input takes control back. The status says when you arrive or BeamNG.Earth ends the autodrive itself (car damaged, GPS cleared).
 
 World page:
 
 - Other vehicles: teleport all of them around you, explode, fling, delete, and set their AI to follow you, chase you, flee, or stop.
-- ESP: a box and a label (name, distance, speed) on every other vehicle within range, visible through walls, with optional lines from your car. The Drive page target is highlighted.
+- ESP: a box and a label (name, distance, speed) on every other vehicle within range, visible through walls, with optional lines from your car. The Drive page target is yellow, and police cars are red with a POLICE label.
 - Gravity, simulation speed, and time of day.
 
 Spawn page: filter the model list, pick a model, click a config to spawn it. "Replace current vehicle" swaps your car instead, and Random spawns a random config from the filtered list.
@@ -80,6 +90,7 @@ Without the file, tricks are still scored and shown, silently.
 mod/                                            mod root (what gets installed or zipped)
   lua/ge/extensions/beamnglfun/menu.lua         menu window, world and spawn tools (extension beamnglfun_menu)
   lua/ge/extensions/beamnglfun/arc.lua          Arc-styled widget layer the menu draws with
+  lua/ge/extensions/beamnglfun/earth.lua        BeamNG.Earth adapter: coordinates, GPS route, autodrive
   lua/vehicle/extensions/beamnglfun/car.lua     per-car modifiers, flight, tricks, autopilot takeover (vehicle extension beamnglfun_car)
   lua/ge/extensions/core/input/actions/beamnglfun.json
   settings/inputmaps/keyboard_beamnglfun.json   default keys
@@ -94,4 +105,4 @@ tests/run.sh                                    runs tests/*_spec.lua (luajit) a
 tests/run.sh
 ```
 
-The Lua specs run the menu, the Arc widget layer, and the vehicle extension under plain LuaJIT against a strict ImGui mock (an unknown ImGui call fails the test) and a small fake of the game globals.
+The Lua specs run the menu, the Arc widget layer, the BeamNG.Earth adapter, and the vehicle extension under plain LuaJIT against a strict ImGui mock (an unknown ImGui call fails the test) and a small fake of the game globals.
