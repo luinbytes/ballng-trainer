@@ -1171,7 +1171,7 @@ local function onExtensionUnloaded()
   autopilot.shutdown()
   local veh = getPlayerVehicle(0)
   if veh and isCarStateModified() then pushCarState(veh, NEUTRAL_STATE) end
-  for _, name in ipairs({"arc", "earth", "autopilot", "hud", "grab", "fun"}) do package.loaded["ge/extensions/beamnglfun/" .. name] = nil end
+  for _, name in ipairs({"arc", "earth", "autopilot", "hud", "grab", "fun", "detour"}) do package.loaded["ge/extensions/beamnglfun/" .. name] = nil end
 end
 
 M.toggle = toggle

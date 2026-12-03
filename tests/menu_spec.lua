@@ -971,15 +971,14 @@ case('avoid cops keeps the GPS autodrive running flat out during a pursuit and r
   has(fake.gps.aiCommand({ 'a' }), "ai.setAggression(0.5")
 end)
 
-case('a car stuck in a chase on a GPS route moves 60 m or more ahead on the route, past a roadblock', function()
+case('a chased car slowed by a roadblock drives around it on the side with room, then the route resumes', function()
+  local errors = countErrors()
   local fake = installFakeEarth()
   fake.gpsState = { remaining = 5000, eta = 300 }
-  local nodes = { a = { pos = vec3(0, 10, 0) }, b = { pos = vec3(0, 40, 0) }, c = { pos = vec3(0, 90, 0) }, d = { pos = vec3(0, 140, 0) } }
-  map.getMap = function() return { nodes = nodes } end
   local menu = openMenu('Drive')
   local cop = game.addVehicle(2)
   cop.partConfig = 'vehicles/fullsize/police.pc'
-  cop.pos = { x = 10, y = 0, z = 0 }
+  cop.pos = { x = 0.5, y = 20, z = 0 } -- across the lane, a little to the right
   local pursuit = installTraffic()
   pursuit.mode = 2
   mock.scriptLabel('Checkbox', AVOID_COPS, mock.flip)
@@ -987,20 +986,56 @@ case('a car stuck in a chase on a GPS route moves 60 m or more ahead on the rout
   selectPage(menu, 'GPS')
   mock.scriptLabel('Button', 'Drive to map GPS', true)
   frame(menu)
-  fake.gps.aiCommand({ 'a', 'b', 'c', 'd' })
-  runFor(menu, 3)
-  local teleport = game.find('safeTeleport')
-  assert(teleport, 'moved along the route')
-  eq(teleport.args[2].y, 90, 'first route node at least 60 m ahead')
-  eq(teleport.args[8], true, 'repaired on the way')
-  assert(not game.find('teleportToLastRoad'), 'not back behind the block')
+  runFor(menu, 1.5)
+  eq(errors.n, 0, 'no errors: ' .. tostring(errors.last))
+  local command = lastQueued(game.player)
+  has(command, "ai.startFollowing({path = {")
+  has(command, "}}, 0, 1, 'none')")
+  eq(fake.isAutodriving, false, 'Earth paused for the detour')
+  local xs = {}
+  for x in command:gmatch('x=(%-?[%d.]+)') do xs[#xs + 1] = tonumber(x) end
+  local widest = 0
+  for _, x in ipairs(xs) do if math.abs(x) > math.abs(widest) then widest = x end end
+  near(widest, -2.7, 'passes on the left, the side with more room')
+  near(xs[#xs], 0, 'back on its line after the block')
+  assert(not game.find('safeTeleport') and not game.find('teleportToLastRoad'), 'never teleported')
+  eq(fieldValue('Status'), 'Blocked in a chase, driving around the block.', 'detour status')
+  cop.pos = { x = 0.5, y = 400, z = 0 }
+  runFor(menu, 9)
+  eq(fake.isAutodriving, true, 'route resumes after the detour')
+  eq(fieldValue('Status'), 'Got around the block.', 'done status')
 end)
 
-case('a car stuck during a pursuit goes to the last road after 2.5 s, without the rewind', function()
+case('a static obstacle on the side with more room sends the detour the other way', function()
+  local fake = installFakeEarth()
+  fake.gpsState = { remaining = 5000, eta = 300 }
+  game.rayHit = function(origin, dir, dist) if dir.x < -0.1 then return 1 end end -- a wall on the left
   local menu = openMenu('Drive')
   local cop = game.addVehicle(2)
   cop.partConfig = 'vehicles/fullsize/police.pc'
-  cop.pos = { x = 10, y = 0, z = 0 }
+  cop.pos = { x = 0.5, y = 20, z = 0 }
+  local pursuit = installTraffic()
+  pursuit.mode = 2
+  mock.scriptLabel('Checkbox', AVOID_COPS, mock.flip)
+  frame(menu)
+  selectPage(menu, 'GPS')
+  mock.scriptLabel('Button', 'Drive to map GPS', true)
+  frame(menu)
+  runFor(menu, 1.5)
+  local widest = 0
+  for x in lastQueued(game.player):gmatch('x=(%-?[%d.]+)') do
+    if math.abs(tonumber(x)) > math.abs(widest) then widest = tonumber(x) end
+  end
+  near(widest, 3.7, 'passes on the right')
+  game.rayHit = nil
+end)
+
+case('a chased car stuck with nothing in front backs up instead of teleporting', function()
+  local errors = countErrors()
+  local menu = openMenu('Drive')
+  local cop = game.addVehicle(2)
+  cop.partConfig = 'vehicles/fullsize/police.pc'
+  cop.pos = { x = 10, y = -30, z = 0 } -- behind, not in the lane ahead
   local pursuit = installTraffic()
   pursuit.mode = 1
   mock.scriptLabel('Checkbox', AVOID_COPS, mock.flip)
@@ -1008,10 +1043,16 @@ case('a car stuck during a pursuit goes to the last road after 2.5 s, without th
   mock.scriptLabel('Button', 'Roam', true)
   frame(menu)
   runFor(menu, 2)
-  assert(not game.find('teleportToLastRoad'), 'not before 2.5 s')
+  assert(not lastQueued(game.player):find('startFollowing', 1, true), 'not before 2.5 s')
   runFor(menu, 1)
-  assert(game.find('teleportToLastRoad'), 'moved to the last road')
-  assert(not table.concat(game.commands(game.player), '|'):find('startRecovering', 1, true), 'no rewind while chased')
+  eq(errors.n, 0, 'no errors: ' .. tostring(errors.last))
+  local command = lastQueued(game.player)
+  has(command, 'ai.startFollowing')
+  local lastY
+  for y in command:gmatch('y=(%-?[%d.]+)') do lastY = tonumber(y) end
+  near(lastY, -8, 'backs up 8 m')
+  assert(not game.find('teleportToLastRoad') and not game.find('safeTeleport'), 'never teleported')
+  eq(fieldValue('Status'), 'Stuck in a chase, backing up.', 'status')
 end)
 
 case('a stuck car is rewound first, moved to the last road when stuck again, and the AI resumes', function()

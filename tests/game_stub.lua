@@ -23,6 +23,7 @@ vec3mt.__sub = function(a, b) return vec3(a.x - b.x, a.y - b.y, a.z - b.z) end
 vec3mt.__mul = function(a, k) return vec3(a.x * k, a.y * k, a.z * k) end
 vec3mt.__unm = function(a) return vec3(-a.x, -a.y, -a.z) end
 function vec3mt:length() return math.sqrt(self.x * self.x + self.y * self.y + self.z * self.z) end
+function vec3mt:cross(b) return vec3(self.y * b.z - self.z * b.y, self.z * b.x - self.x * b.z, self.x * b.y - self.y * b.x) end
 function vec3mt:normalized() local l = self:length() return vec3(self.x / l, self.y / l, self.z / l) end
 function vec3mt:dot(b) return self.x * b.x + self.y * b.y + self.z * b.z end
 function vec3mt:distance(b) return (self - vec3(b)):length() end
@@ -111,8 +112,11 @@ function game.install()
   _G.serialize = serialize
   _G.log = function() end
   _G.quatFromDir = function(dir, up) return { dir = dir, up = up } end
+  -- Static raycasts hit nothing unless a case sets game.rayHit(origin, dir, dist) to return a distance.
+  _G.castRayStatic = function(origin, dir, dist) return game.rayHit and game.rayHit(origin, dir, dist) or dist end
   _G.be = {
     getPlayerVehicleID = function() return game.player and game.player.id or -1 end,
+    getSurfaceHeightBelow = function() return 0 end,
     getObjectCount = function() return #game.vehicles end,
   }
   _G.getPlayerVehicle = function() return game.player end

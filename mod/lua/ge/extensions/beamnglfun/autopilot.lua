@@ -5,6 +5,7 @@
 -- Required as ge/extensions/beamnglfun/autopilot. Not an extension. Game globals are read at call time.
 
 local earth = require("ge/extensions/beamnglfun/earth")
+local detour = require("ge/extensions/beamnglfun/detour")
 
 local autopilot = {}
 
@@ -32,12 +33,13 @@ local RUN_COMMAND = string.format("ai.setAggression(1) ai.setAvoidCars('on') ai.
 -- rewind along the path the car drove (rewindSeconds of it); stuck again within retryWindow s of that
 -- means the rewind did not help, so the car goes to the last road instead. Traffic mode is left alone
 -- because it waits at red lights.
--- During a pursuit the car is moved to the last road after chasedSeconds, well inside the 5 s arrest
--- time, and the slower rewind is skipped.
-local STUCK = {speed = 1.5, seconds = 12, chasedSeconds = 2.5, rewindSeconds = 3, resumeDelay = 1.5, retryWindow = 60}
--- Police roadblocks stop a chased car, and the last road is behind the block, so a car stuck in a chase
--- on a BeamNG.Earth route moves to the first route node at least this many m ahead instead.
-local CHASE_SKIP_DISTANCE = 60
+local STUCK = {speed = 1.5, seconds = 12, rewindSeconds = 3, resumeDelay = 1.5, retryWindow = 60}
+-- During a pursuit nothing is teleported. A car slower than slowSpeed m/s for slowSeconds with vehicles
+-- across its lane (a police roadblock) drives a detour around them, well inside the 5 s arrest time; a
+-- car stuck for stuckSeconds with nothing in front backs up and tries again. slack s are added to a
+-- detour's planned duration before the AI takes over again. A second detour within retryWindow s tries
+-- the other side first.
+local CHASED = {slowSpeed = 4, slowSeconds = 1, stuckSeconds = 2.5, slack = 2, retryWindow = 20}
 
 autopilot.COP_NEAR_DISTANCE = COP_AVOIDANCE.nearDistance
 
@@ -59,7 +61,8 @@ local stuckTime = 0        -- s of simulated time below STUCK.speed
 local recovery             -- {phase = "rewind" or "settle", timer} while a stuck recovery runs
 local sinceRewind = math.huge -- s of simulated time since the last rewind
 local sentSpeed            -- m/s last sent by the speed controller, nil when it must send again
-local earthPath            -- road node ids of the newest path BeamNG.Earth gave the AI
+local slowTime = 0         -- s of simulated time below CHASED.slowSpeed during a pursuit
+local lastDetour           -- {side, age} of the newest detour around a block
 
 -- With a margin or a cap the controller below sets the speed from the road under the car. Plain posted
 -- limits use the AI's own legal mode, which also slows down ahead of a lower limit.
@@ -90,7 +93,6 @@ end
 -- replace the ones Earth passes to ai.driveUsingPath.
 local function earthPathSuffix(ids)
   if not (active and active.kind == "earth") then return nil end
-  earthPath = ids
   sentSpeed = nil
   if fleeing then return RUN_COMMAND end
   return autopilot.settingsCommand(false) .. (copNearDistance and (" " .. NEAR_POLICE_COMMAND) or "")
@@ -327,59 +329,79 @@ function autopilot.applySettings()
     .. (copNearDistance and (" " .. NEAR_POLICE_COMMAND) or ""))
 end
 
--- Returns the position and heading of the first node of the newest BeamNG.Earth path that is at least
--- CHASE_SKIP_DISTANCE m away and in front of the car, or nil.
-local function routePointAhead(veh)
-  if not earthPath then return nil end
-  local pos, forward = vec3(veh:getPosition()), vec3(veh:getDirectionVector())
-  local nodes = map.getMap().nodes
-  for i = 1, #earthPath - 1 do
-    local node, nextNode = nodes[earthPath[i]], nodes[earthPath[i + 1]]
-    if node and nextNode then
-      local offset = node.pos - pos
-      if offset:length() >= CHASE_SKIP_DISTANCE and offset:dot(forward) > 0 then
-        return node.pos, quatFromDir((nextNode.pos - node.pos):normalized(), vec3(0, 0, 1))
-      end
-    end
+-- Hands the car to the script AI along plan.path. BeamNG.Earth's autodrive is paused first, or its
+-- next path would take the AI back. then: "detour" plans a detour when the reverse ends.
+local function startDetour(veh, plan, newStatus, thenAction)
+  if active.kind == "earth" then earth.setAutodrive(false) end
+  veh:queueLuaCommand(detour.command(plan.path))
+  recovery = {phase = "detour", timer = plan.duration + CHASED.slack, thenAction = thenAction}
+  if plan.side then lastDetour = {side = plan.side, age = 0} end
+  status = newStatus
+end
+
+-- Drives around a block, or backs up first when it is too close. Returns true when a maneuver started.
+local function tryDetour(veh)
+  local avoidSide = lastDetour and lastDetour.age < CHASED.retryWindow and lastDetour.side or nil
+  local plan = detour.around(veh, avoidSide)
+  if not plan then return false end
+  if plan.reverse then
+    startDetour(veh, detour.back(veh), "Blocked in a chase, backing up to get around.", "detour")
+  else
+    startDetour(veh, plan, "Blocked in a chase, driving around the block.")
   end
+  return true
+end
+
+-- Ends a finished recovery. Returns true while one still runs.
+local function updateRecovery(veh, elapsedSim)
+  recovery.timer = recovery.timer - elapsedSim
+  if recovery.timer > 0 then return true end
+  if recovery.phase == "rewind" then
+    veh:queueLuaCommand("recovery.stopRecovering()")
+    recovery = {phase = "settle", timer = STUCK.resumeDelay}
+    return true
+  end
+  local phase, thenAction = recovery.phase, recovery.thenAction
+  recovery = nil
+  if thenAction == "detour" and tryDetour(veh) then return true end
+  fleeing, copNearDistance = nil, nil
+  resume()
+  status = phase == "detour" and "Got around the block." or "Freed a stuck car."
+  return true
+end
+
+-- During a pursuit: a detour around vehicles across the lane, or a reverse when stuck with nothing in
+-- front. Returns true when a maneuver started.
+local function updateChasedStuck(veh, speed, elapsedSim)
+  slowTime = speed < CHASED.slowSpeed and slowTime + elapsedSim or 0
+  stuckTime = speed < STUCK.speed and stuckTime + elapsedSim or 0
+  if slowTime >= CHASED.slowSeconds and tryDetour(veh) then
+    slowTime, stuckTime = 0, 0
+    return true
+  end
+  if stuckTime < CHASED.stuckSeconds then return false end
+  slowTime, stuckTime = 0, 0
+  startDetour(veh, detour.back(veh), "Stuck in a chase, backing up.")
+  return true
 end
 
 -- Frees a car that has not moved for STUCK.seconds and restarts the AI after. Returns true while a
 -- recovery runs. The takeover watch is stopped first so the paused AI does not count as the AI giving up.
 local function updateStuck(veh, elapsedSim)
   sinceRewind = sinceRewind + elapsedSim
-  if recovery then
-    recovery.timer = recovery.timer - elapsedSim
-    if recovery.timer > 0 then return true end
-    if recovery.phase == "rewind" then
-      veh:queueLuaCommand("recovery.stopRecovering()")
-      recovery = {phase = "settle", timer = STUCK.resumeDelay}
-      return true
-    end
-    recovery, fleeing, copNearDistance = nil, nil, nil
-    resume()
-    status = "Freed a stuck car."
-    return true
-  end
+  if lastDetour then lastDetour.age = lastDetour.age + elapsedSim end
+  if recovery then return updateRecovery(veh, elapsedSim) end
   if active.kind == "traffic" or elapsedSim <= 0 then return false end
   local vx, vy, vz = veh:getVelocityXYZ()
-  if vx * vx + vy * vy + vz * vz >= STUCK.speed * STUCK.speed then
-    stuckTime = 0
-    return false
-  end
-  stuckTime = stuckTime + elapsedSim
-  if stuckTime < (fleeing and STUCK.chasedSeconds or STUCK.seconds) then return false end
+  local speed = math.sqrt(vx * vx + vy * vy + vz * vz)
+  if fleeing then return updateChasedStuck(veh, speed, elapsedSim) end
+  slowTime = 0
+  stuckTime = speed < STUCK.speed and stuckTime + elapsedSim or 0
+  if stuckTime < STUCK.seconds then return false end
   stuckTime = 0
   if active.kind == "earth" then earth.setAutodrive(false) end
   veh:queueLuaCommand("ai.setMode('disabled') if beamnglfun_car then beamnglfun_car.watchTakeover(false) end")
-  local skipPos, skipRot
-  if fleeing and active.kind == "earth" then skipPos, skipRot = routePointAhead(veh) end
-  if skipPos then
-    -- spawn.lua safeTeleport(veh, pos, rot, checkOnlyStatics, visibilityPoint, removeTraffic, centeredPosition, resetVehicle)
-    spawn.safeTeleport(veh, skipPos, skipRot, nil, nil, nil, nil, true)
-    recovery = {phase = "settle", timer = STUCK.resumeDelay}
-    status = "Blocked in a chase, moving the car past the block."
-  elseif sinceRewind > STUCK.retryWindow and not fleeing then
+  if sinceRewind > STUCK.retryWindow then
     -- vehicle/recovery.lua startRecovering: the animated rewind the recover key does.
     veh:queueLuaCommand("recovery.startRecovering()")
     recovery, sinceRewind = {phase = "rewind", timer = STUCK.rewindSeconds}, 0
