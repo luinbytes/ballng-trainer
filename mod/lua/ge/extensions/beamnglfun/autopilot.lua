@@ -47,8 +47,11 @@ local CHASED = {slowSpeed = 4, slowSeconds = 1, stuckSeconds = 2.5, slack = 2, r
 -- Every interval s the closest approach of each nearby vehicle is predicted (hazard.lua). A conflict
 -- within horizon s caps the speed at a share of the current speed, from minShare when it is about to
 -- happen to maxShare at the horizon (never below minSpeed m/s), and raises the AI's swerve force to
--- awareness. Normal driving returns after clearSeconds without a conflict.
-local HAZARD = {interval = 0.1, horizon = 3, clearSeconds = 1, awareness = 1.2, minSpeed = 3, minShare = 0.3, maxShare = 0.8}
+-- awareness. Normal driving returns after clearSeconds without a conflict. In a pursuit police cars
+-- are ignored and the shares are chasedShares: braking for a chaser is what an arrest needs, so a
+-- chased car swerves rather than stops.
+local HAZARD = {interval = 0.1, horizon = 3, clearSeconds = 1, awareness = 1.2, minSpeed = 3, minShare = 0.3, maxShare = 0.8,
+  chasedShares = {0.6, 0.9}}
 
 autopilot.COP_NEAR_DISTANCE = COP_AVOIDANCE.nearDistance
 
@@ -449,12 +452,18 @@ end
 
 -- Applies HAZARD: slows the AI once per predicted conflict and restores the driving style after.
 local function updateHazard(veh, elapsed)
-  local threat = autopilot.settings.anticipate and hazard.find(veh, HAZARD.horizon)
+  -- The pursuit level, not fleeing, decides: fleeing starts at the next 0.5 s check.
+  local trafficData = autopilot.getTrafficData()
+  local isChased = pursuitMode(trafficData, veh:getId()) > 0
+  local isIgnored = isChased and function(_, other) return autopilot.isPoliceVehicle(other, trafficData) end or nil
+  local threat = autopilot.settings.anticipate and hazard.find(veh, HAZARD.horizon, isIgnored)
   if threat then
     hazardClearTime = 0
     if threat.id == hazardId then return end
     local vx, vy, vz = veh:getVelocityXYZ()
-    local share = math.max(HAZARD.minShare, math.min(HAZARD.maxShare, threat.ttc / HAZARD.horizon))
+    local minShare, maxShare = HAZARD.minShare, HAZARD.maxShare
+    if isChased then minShare, maxShare = HAZARD.chasedShares[1], HAZARD.chasedShares[2] end
+    local share = math.max(minShare, math.min(maxShare, threat.ttc / HAZARD.horizon))
     local target = math.max(HAZARD.minSpeed, math.sqrt(vx * vx + vy * vy + vz * vz) * share)
     hazardId = threat.id
     hazardCommand = string.format("ai.setSpeedMode('limit') ai.setSpeed(%f) ai.setParameters({awarenessForceCoef = %f})",

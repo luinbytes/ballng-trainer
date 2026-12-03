@@ -1076,6 +1076,41 @@ case('a predicted crash slows the car and swerves harder, then the style returns
   has(lastQueued(game.player), "ai.setSpeedMode('legal')")
 end)
 
+case('a chased car does not brake for police cars and only eases off for others', function()
+  local menu = openMenu('Drive')
+  game.player.vel = vec3(20, 0, 0)
+  local cop = game.addVehicle(2)
+  cop.partConfig = 'vehicles/fullsize/police.pc'
+  cop.pos = { x = 30, y = 0, z = 0 }
+  local pursuit = installTraffic()
+  pursuit.mode = 1
+  mock.scriptLabel('Checkbox', AVOID_COPS, mock.flip)
+  frame(menu)
+  mock.scriptLabel('Button', 'Roam', true)
+  frame(menu)
+  runFor(menu, 0.5)
+  for _, command in ipairs(game.player.queued) do
+    assert(not command:find('ai.setSpeed(', 1, true), 'slowed for a police car: ' .. command)
+  end
+  local stopped = game.addVehicle(5)
+  stopped.pos = { x = 20, y = 0, z = 0 }
+  menu.onUpdate(0.1, 0.1)
+  has(lastQueued(game.player), 'ai.setSpeed(12.000000)') -- 60 % of 20 m/s, not 30 %
+end)
+
+case('a car ramming from the side is not braked for', function()
+  local menu = openMenu('Drive')
+  game.player.vel = vec3(15, 0, 0)
+  mock.scriptLabel('Button', 'Roam', true)
+  frame(menu)
+  local rammer = game.addVehicle(2)
+  rammer.pos = { x = 15, y = 30, z = 0 }
+  rammer.vel = vec3(0, -20, 0)
+  local sent = #game.player.queued
+  runFor(menu, 0.5)
+  eq(#game.player.queued, sent, 'braking cannot dodge it')
+end)
+
 case('overtaking and crash anticipation can be turned off on the GPS page', function()
   installFakeEarth() -- the Takeover card needs BeamNG.Earth
   local menu = openMenu('GPS')

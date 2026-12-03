@@ -364,6 +364,13 @@ local function checkTakeover()
     return
   end
   local driver = input.lastInputs["local"]
+  -- The script AI that drives detours sends its brake without a source (scriptai.lua
+  -- input.event("brake", brake, 2)), so it lands in the driver's inputs. Follow it as the baseline
+  -- while it drives, and after it ends, so its last brake value is not taken for the driver.
+  if ai.mode == "script" then
+    takeoverBaseline = driver and driver[TAKEOVER_INPUT] or 0
+    return
+  end
   if not driver or abs((driver[TAKEOVER_INPUT] or 0) - takeoverBaseline) <= TAKEOVER_THRESHOLD then return end
   ai.setMode("disabled")
   for _, name in ipairs(DRIVER_INPUTS) do

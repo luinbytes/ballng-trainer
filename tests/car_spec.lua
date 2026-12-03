@@ -199,6 +199,21 @@ case('only the brake during autopilot disables the AI, and the held inputs are r
   eq(world.aiMode, nil, 'watch ends after takeover')
 end)
 
+case('the script AI brake of a detour is not taken for the driver, during or after it', function(car)
+  input.lastInputs['local'] = { brake = 0 }
+  car.watchTakeover(true)
+  ai.mode = 'script'
+  input.lastInputs['local'].brake = 1 -- scriptai.lua sends its brake without a source
+  car.updateGFX(1 / 60)
+  eq(world.aiMode, nil, 'no takeover while the script AI drives')
+  ai.mode = 'manual'
+  car.updateGFX(1 / 60)
+  eq(world.aiMode, nil, 'its last brake value is not a takeover afterwards')
+  input.lastInputs['local'].brake = 0
+  car.updateGFX(1 / 60)
+  eq(world.aiMode, 'disabled', 'a real brake change still takes over')
+end)
+
 case('a broken AI throttle model is reset while watching, a healthy one is left alone', function(car)
   local resets = 0
   local throttleAccModel = { weight = 0.3, bias = -0.1, reset = function(self) self.weight, self.bias = 0.3, -0.1 resets = resets + 1 end }
