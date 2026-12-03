@@ -106,7 +106,7 @@ local lapsValue = im.FloatPtr(3)
 local autopilotTargetId
 -- One BoolPtr per boolean drive setting, keyed like autopilot.settings.
 local driveFlags = {}
-for _, key in ipairs({"followPostedLimits", "driveInLane", "avoidCars", "avoidCops", "takeOverEarth", "chaseCamera"}) do
+for _, key in ipairs({"followPostedLimits", "driveInLane", "avoidCars", "avoidCops", "takeOverEarth", "chaseCamera", "overtake", "anticipate"}) do
   driveFlags[key] = im.BoolPtr(driveSettings[key])
 end
 
@@ -921,6 +921,8 @@ local function drawGpsPage()
   arc.card("Takeover", function()
     if arc.toggle("Take over BeamNG.Earth autodrive", driveFlags.takeOverEarth) then syncDriveSettings() end
     if arc.toggle("Chase camera while the autopilot drives", driveFlags.chaseCamera) then syncDriveSettings() end
+    if arc.toggle("Overtake slow cars (routes only)", driveFlags.overtake) then applyDriveSettings() end
+    if arc.toggle("Anticipate crashes (slow down, swerve harder)", driveFlags.anticipate) then applyDriveSettings() end
     arc.text("An autodrive started from the map (M) also uses the Drive page style and Avoid cops. "
       .. "Pressing the brake takes control back.", true)
   end)
@@ -1056,7 +1058,7 @@ local PAGES = {
     rows = {MODE_ROWS.target.labels, MODE_ROWS.destination.labels, ROWS.trackRecording,
       {slider = "Speed cap (km/h, 0 = none)"}, {slider = "Speed (% of posted limit)"}, {toggle = AVOID_COPS_LABEL}}},
   -- Measured with the BeamNG.Earth level loaded, the autopilot off, and no stops; each stop adds a line.
-  {id = "gps", label = "GPS", icon = "gps", draw = drawGpsPage, lines = 20,
+  {id = "gps", label = "GPS", icon = "gps", draw = drawGpsPage, lines = 22,
     rows = {ROWS.gpsDrive, ROWS.gpsMore, {toggle = "Take over BeamNG.Earth autodrive"}}},
   {id = "world", label = "World", icon = "world", draw = drawWorldPage, lines = 29,
     rows = {ROWS.others, ROWS.othersAi, ROWS.police, {toggle = "ESP: boxes and labels on other vehicles"}}},
@@ -1171,7 +1173,7 @@ local function onExtensionUnloaded()
   autopilot.shutdown()
   local veh = getPlayerVehicle(0)
   if veh and isCarStateModified() then pushCarState(veh, NEUTRAL_STATE) end
-  for _, name in ipairs({"arc", "earth", "autopilot", "hud", "grab", "fun", "detour"}) do package.loaded["ge/extensions/beamnglfun/" .. name] = nil end
+  for _, name in ipairs({"arc", "earth", "autopilot", "hud", "grab", "fun", "detour", "hazard"}) do package.loaded["ge/extensions/beamnglfun/" .. name] = nil end
 end
 
 M.toggle = toggle

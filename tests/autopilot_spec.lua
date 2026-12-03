@@ -35,9 +35,9 @@ end
 case('the settings command covers aggression, cars, awareness, lane, and speed', function(autopilot)
   local s = autopilot.settings
   eq(autopilot.settingsCommand(false), 'ai.setAggression(0.500000) ai.setAvoidCars("on") '
-    .. 'ai.setParameters({awarenessForceCoef = 0.500000}) ai.driveInLane("on") ai.setSpeedMode(\'legal\')', 'defaults')
+    .. 'ai.setParameters({awarenessForceCoef = 0.500000}) ai.setRacing(true) ai.driveInLane("on") ai.setSpeedMode(\'legal\')', 'defaults')
   eq(autopilot.settingsCommand(true), 'ai.setAggression(0.500000) ai.setAvoidCars("on") '
-    .. 'ai.setParameters({awarenessForceCoef = 0.500000})', 'traffic keeps its own lane and speed rules')
+    .. 'ai.setParameters({awarenessForceCoef = 0.500000}) ai.setRacing(true)', 'traffic keeps its own lane and speed rules')
   s.followPostedLimits, s.speedLimitKmh, s.avoidCars = false, 90, false
   has(autopilot.settingsCommand(false), 'awarenessForceCoef = 0.250000')
   has(autopilot.settingsCommand(false), "ai.setSpeedMode('limit') ai.setSpeed(25.000000)")

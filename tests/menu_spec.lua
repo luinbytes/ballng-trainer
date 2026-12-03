@@ -893,7 +893,7 @@ case('avoid cops keeps the posted limit near police, flees a pursuit, and resume
   trafficCop.pos = { x = 500, y = 0, z = 0 }
   local disguised = game.addVehicle(4)
   disguised.partConfig = 'vehicles/fullsize/police.pc'
-  disguised.pos = { x = 30, y = 0, z = 0 }
+  disguised.pos = { x = 30, y = 20, z = 0 } -- off the car's line, so no predicted crash slows it
   local pursuit = installTraffic()
   mock.scriptLabel('Button', 'Roam', true)
   frame(menu)
@@ -957,7 +957,7 @@ case('avoid cops keeps the GPS autodrive running flat out during a pursuit and r
   pursuit.mode = 2
   runFor(menu, 0.5)
   eq(fake.isAutodriving, true, 'autodrive keeps driving the route')
-  has(lastQueued(game.player), "ai.setAggression(1) ai.setAvoidCars('on') ai.driveInLane('off') ai.setSpeedMode('off')")
+  has(lastQueued(game.player), "ai.setAggression(1) ai.setAvoidCars('on') ai.driveInLane('off') ai.setRacing(true) ai.setSpeedMode('off')")
   has(fake.gps.aiCommand({ 'a' }), "ai.setSpeedMode('off')")
   assert(not fake.gps.aiCommand({ 'a' }):find('legal', 1, true), 'new path parts are not slowed near the police')
   eq(fieldValue('Police'), 'chase, outrunning, 60 m away', 'outrunning row')
@@ -1055,10 +1055,66 @@ case('a chased car stuck with nothing in front backs up instead of teleporting',
   eq(fieldValue('Status'), 'Stuck in a chase, backing up.', 'status')
 end)
 
+case('a predicted crash slows the car and swerves harder, then the style returns', function()
+  local menu = openMenu('Drive')
+  game.player.vel = vec3(15, 0, 0)
+  mock.scriptLabel('Button', 'Roam', true)
+  frame(menu)
+  local stopped = game.addVehicle(2)
+  stopped.pos = { x = 30, y = 0, z = 0 }
+  menu.onUpdate(0.1, 0.1)
+  eq(lastQueued(game.player), "ai.setSpeedMode('limit') ai.setSpeed(10.000000) ai.setParameters({awarenessForceCoef = 1.200000})",
+    'two thirds of the speed two seconds before the crash')
+  local sent = #game.player.queued
+  menu.onUpdate(0.1, 0.1)
+  eq(#game.player.queued, sent, 'sent once per conflict')
+  stopped.pos = { x = 30, y = 40, z = 0 }
+  runFor(menu, 0.5)
+  eq(#game.player.queued, sent, 'held for a second after the road clears')
+  runFor(menu, 1)
+  has(lastQueued(game.player), 'ai.setAggression(0.500000)')
+  has(lastQueued(game.player), "ai.setSpeedMode('legal')")
+end)
+
+case('overtaking and crash anticipation can be turned off on the GPS page', function()
+  installFakeEarth() -- the Takeover card needs BeamNG.Earth
+  local menu = openMenu('GPS')
+  game.player.vel = vec3(15, 0, 0)
+  mock.scriptLabel('Checkbox', '##Overtake slow cars (routes only)', mock.flip)
+  mock.scriptLabel('Checkbox', '##Anticipate crashes (slow down, swerve harder)', mock.flip)
+  frame(menu)
+  selectPage(menu, 'Drive')
+  mock.scriptLabel('Button', 'Roam', true)
+  frame(menu)
+  has(game.player.queued[1], 'ai.setRacing(false)')
+  local stopped = game.addVehicle(2)
+  stopped.pos = { x = 30, y = 0, z = 0 }
+  local sent = #game.player.queued
+  runFor(menu, 0.5)
+  eq(#game.player.queued, sent, 'no slowing with anticipation off')
+end)
+
+case('a car stuck before it has driven 50 m only gets its AI restarted, never rewound', function()
+  local menu = openMenu('Drive')
+  mock.scriptLabel('Button', 'Roam', true)
+  frame(menu)
+  runFor(menu, 12)
+  assert(not lastQueued(game.player):find('recovery', 1, true), 'no rewind to before a teleport')
+  mock.reset()
+  frame(menu)
+  eq(fieldValue('Status'), 'Stuck at the start, restarting the AI.', 'status')
+  runFor(menu, 1.5)
+  has(lastQueued(game.player), "ai.setMode('random')")
+  assert(not game.find('teleportToLastRoad'), 'not moved')
+end)
+
 case('a stuck car is rewound first, moved to the last road when stuck again, and the AI resumes', function()
   local menu = openMenu('Drive')
   mock.scriptLabel('Button', 'Roam', true)
   frame(menu)
+  game.player.vel = vec3(15, 0, 0)
+  runFor(menu, 4)
+  game.player.vel = vec3(0, 0, 0)
   runFor(menu, 11.5)
   assert(not lastQueued(game.player):find('recovery', 1, true), 'not stuck before 12 s')
   runFor(menu, 0.5)

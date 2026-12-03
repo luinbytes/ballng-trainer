@@ -6,6 +6,7 @@
 
 local earth = require("ge/extensions/beamnglfun/earth")
 local detour = require("ge/extensions/beamnglfun/detour")
+local hazard = require("ge/extensions/beamnglfun/hazard")
 
 local autopilot = {}
 
@@ -27,13 +28,15 @@ local NEAR_POLICE_COMMAND = string.format("ai.setSpeedMode('legal') ai.setParame
 -- a chased AI with somewhere to go keeps driving there flat out, swerving around every car, police
 -- included. Flee mode (ai.lua fleePlan) is slow and turns back toward the police on a sparse road
 -- network, so it is kept only for modes without a destination.
-local RUN_COMMAND = string.format("ai.setAggression(1) ai.setAvoidCars('on') ai.driveInLane('off') "
+local RUN_COMMAND = string.format("ai.setAggression(1) ai.setAvoidCars('on') ai.driveInLane('off') ai.setRacing(true) "
   .. "ai.setSpeedMode('off') ai.setParameters({awarenessForceCoef = %f})", AWARENESS.police)
 -- Slower than speed m/s for seconds of simulated time counts as stuck. The first fix is the game's own
 -- rewind along the path the car drove (rewindSeconds of it); stuck again within retryWindow s of that
 -- means the rewind did not help, so the car goes to the last road instead. Traffic mode is left alone
 -- because it waits at red lights.
-local STUCK = {speed = 1.5, seconds = 12, rewindSeconds = 3, resumeDelay = 1.5, retryWindow = 60}
+-- A car that has driven less than minDriven m since the autopilot started only gets its AI restarted:
+-- the rewind replays the car's recorded history, which reaches back across a teleport.
+local STUCK = {speed = 1.5, seconds = 12, rewindSeconds = 3, resumeDelay = 1.5, retryWindow = 60, minDriven = 50}
 -- During a pursuit nothing is teleported. A car slower than slowSpeed m/s for slowSeconds with vehicles
 -- across its lane (a police roadblock) drives a detour around them, well inside the 5 s arrest time; a
 -- car stuck for stuckSeconds with nothing in front backs up and tries again. slack s are added to a
@@ -41,14 +44,24 @@ local STUCK = {speed = 1.5, seconds = 12, rewindSeconds = 3, resumeDelay = 1.5, 
 -- the other side first.
 local CHASED = {slowSpeed = 4, slowSeconds = 1, stuckSeconds = 2.5, slack = 2, retryWindow = 20}
 
+-- Every interval s the closest approach of each nearby vehicle is predicted (hazard.lua). A conflict
+-- within horizon s caps the speed at a share of the current speed, from minShare when it is about to
+-- happen to maxShare at the horizon (never below minSpeed m/s), and raises the AI's swerve force to
+-- awareness. Normal driving returns after clearSeconds without a conflict.
+local HAZARD = {interval = 0.1, horizon = 3, clearSeconds = 1, awareness = 1.2, minSpeed = 3, minShare = 0.3, maxShare = 0.8}
+
 autopilot.COP_NEAR_DISTANCE = COP_AVOIDANCE.nearDistance
 
 -- The Drive page edits these and then calls applySettings().
 -- speedLimitKmh: a cap, 0 for none. limitPercent: the speed as a percentage of the posted limits (100 to
 -- 300). The AI's limit speed mode is a ceiling, so it still brakes for corners at any percentage.
+-- overtake: ai.lua's racing planner, which builds left and right alternative plans and switches to one
+-- when a vehicle ahead slows the car and the pass is faster and within grip (ai.lua opt.racing, manual
+-- mode only). anticipate: slow down and swerve harder for predicted crashes (HAZARD).
 autopilot.settings = {
   aggression = 0.5, speedLimitKmh = 0, followPostedLimits = true, limitPercent = 100,
   driveInLane = true, avoidCars = true, avoidCops = false, takeOverEarth = true, chaseCamera = true,
+  overtake = true, anticipate = true,
 }
 
 local active               -- {label, vehicleId, build, kind, destination} while the AI drives
@@ -63,6 +76,10 @@ local sinceRewind = math.huge -- s of simulated time since the last rewind
 local sentSpeed            -- m/s last sent by the speed controller, nil when it must send again
 local slowTime = 0         -- s of simulated time below CHASED.slowSpeed during a pursuit
 local lastDetour           -- {side, age} of the newest detour around a block
+local drivenSinceEngage = 0 -- m driven since the autopilot last started
+local hazardTimer, hazardClearTime = 0, 0
+local hazardCommand        -- vehicle Lua slowing the AI for the current predicted conflict, nil when none
+local hazardId             -- vehicle id of that conflict
 
 -- With a margin or a cap the controller below sets the speed from the road under the car. Plain posted
 -- limits use the AI's own legal mode, which also slows down ahead of a lower limit.
@@ -83,19 +100,25 @@ end
 -- The Drive page settings as vehicle Lua. Traffic mode keeps its own lane and speed rules.
 function autopilot.settingsCommand(isTraffic)
   local s = autopilot.settings
-  local command = string.format("ai.setAggression(%f) ai.setAvoidCars(%q) ai.setParameters({awarenessForceCoef = %f})",
-    s.aggression, s.avoidCars and "on" or "off", s.avoidCars and AWARENESS.avoiding or AWARENESS.default)
+  local command = string.format("ai.setAggression(%f) ai.setAvoidCars(%q) ai.setParameters({awarenessForceCoef = %f}) ai.setRacing(%s)",
+    s.aggression, s.avoidCars and "on" or "off", s.avoidCars and AWARENESS.avoiding or AWARENESS.default, tostring(s.overtake))
   if isTraffic then return command end
   return command .. string.format(" ai.driveInLane(%q) ", s.driveInLane and "on" or "off") .. speedCommand()
 end
 
 -- Appended to every path BeamNG.Earth gives the AI (earth.overridePaths), so the Drive page settings
 -- replace the ones Earth passes to ai.driveUsingPath.
+-- The vehicle Lua for how the AI drives right now: running from a pursuit, or the Drive page style with
+-- the posted limit near police.
+local function drivingCommand()
+  if fleeing then return RUN_COMMAND end
+  return autopilot.settingsCommand(active.kind == "traffic") .. (copNearDistance and (" " .. NEAR_POLICE_COMMAND) or "")
+end
+
 local function earthPathSuffix(ids)
   if not (active and active.kind == "earth") then return nil end
   sentSpeed = nil
-  if fleeing then return RUN_COMMAND end
-  return autopilot.settingsCommand(false) .. (copNearDistance and (" " .. NEAR_POLICE_COMMAND) or "")
+  return drivingCommand() .. (hazardCommand and (" " .. hazardCommand) or "")
 end
 
 -- The chase camera stays behind the car through rewinds and teleports. The orbit and external cameras
@@ -129,6 +152,7 @@ function autopilot.engage(label, build, kind)
   active = {label = label, vehicleId = veh:getId(), build = build, kind = kind, destination = destination}
   last = {label = label, build = build, kind = kind}
   status, fleeing, copNearDistance, clearTime, sentSpeed, stuckTime, recovery = "", nil, nil, 0, nil, 0, nil
+  drivenSinceEngage, hazardCommand, hazardId, hazardClearTime = 0, nil, nil, 0
   useChaseCamera()
 end
 
@@ -242,8 +266,12 @@ local function startFleeing(veh, cop, distance)
       .. " ai.setParameters({awarenessForceCoef = %f})", cop:getId(), AWARENESS.police))
 end
 
+-- Restarts the active autopilot after a recovery. The distance driven carries over, because only a
+-- teleport (which resets it) puts history the rewind must not replay behind the car.
 local function resume()
+  local driven = drivenSinceEngage
   autopilot.engage(active.label, active.build, active.kind)
+  drivenSinceEngage = driven
 end
 
 -- Sends the speed rule for a police car coming into or leaving nearDistance.
@@ -303,7 +331,7 @@ function autopilot.postedLimit(pos)
 end
 
 local function updateSpeed(veh)
-  if active.kind == "traffic" or copNearDistance or not usesSpeedController() then return end
+  if active.kind == "traffic" or copNearDistance or hazardCommand or not usesSpeedController() then return end
   local limit = autopilot.postedLimit(vec3(veh:getPosition()))
   if not limit then return end
   local s = autopilot.settings
@@ -394,6 +422,7 @@ local function updateStuck(veh, elapsedSim)
   if active.kind == "traffic" or elapsedSim <= 0 then return false end
   local vx, vy, vz = veh:getVelocityXYZ()
   local speed = math.sqrt(vx * vx + vy * vy + vz * vz)
+  drivenSinceEngage = drivenSinceEngage + speed * elapsedSim
   if fleeing then return updateChasedStuck(veh, speed, elapsedSim) end
   slowTime = 0
   stuckTime = speed < STUCK.speed and stuckTime + elapsedSim or 0
@@ -401,7 +430,10 @@ local function updateStuck(veh, elapsedSim)
   stuckTime = 0
   if active.kind == "earth" then earth.setAutodrive(false) end
   veh:queueLuaCommand("ai.setMode('disabled') if beamnglfun_car then beamnglfun_car.watchTakeover(false) end")
-  if sinceRewind > STUCK.retryWindow then
+  if drivenSinceEngage < STUCK.minDriven then
+    recovery = {phase = "settle", timer = STUCK.resumeDelay}
+    status = "Stuck at the start, restarting the AI."
+  elseif sinceRewind > STUCK.retryWindow then
     -- vehicle/recovery.lua startRecovering: the animated rewind the recover key does.
     veh:queueLuaCommand("recovery.startRecovering()")
     recovery, sinceRewind = {phase = "rewind", timer = STUCK.rewindSeconds}, 0
@@ -409,16 +441,44 @@ local function updateStuck(veh, elapsedSim)
   else
     -- spawn.lua teleportToLastRoad: the last recorded point on a road, facing the driving direction, repaired.
     spawn.teleportToLastRoad(veh, {resetVehicle = true})
-    recovery = {phase = "settle", timer = STUCK.resumeDelay}
+    recovery, drivenSinceEngage = {phase = "settle", timer = STUCK.resumeDelay}, 0
     status = "Still stuck, moving the car to the last road."
   end
   return true
+end
+
+-- Applies HAZARD: slows the AI once per predicted conflict and restores the driving style after.
+local function updateHazard(veh, elapsed)
+  local threat = autopilot.settings.anticipate and hazard.find(veh, HAZARD.horizon)
+  if threat then
+    hazardClearTime = 0
+    if threat.id == hazardId then return end
+    local vx, vy, vz = veh:getVelocityXYZ()
+    local share = math.max(HAZARD.minShare, math.min(HAZARD.maxShare, threat.ttc / HAZARD.horizon))
+    local target = math.max(HAZARD.minSpeed, math.sqrt(vx * vx + vy * vy + vz * vz) * share)
+    hazardId = threat.id
+    hazardCommand = string.format("ai.setSpeedMode('limit') ai.setSpeed(%f) ai.setParameters({awarenessForceCoef = %f})",
+      target, HAZARD.awareness)
+    veh:queueLuaCommand(hazardCommand)
+    return
+  end
+  if not hazardCommand then return end
+  hazardClearTime = hazardClearTime + elapsed
+  if hazardClearTime < HAZARD.clearSeconds then return end
+  hazardCommand, hazardId, sentSpeed = nil, nil, nil
+  veh:queueLuaCommand(drivingCommand())
 end
 
 -- Runs the periodic checks; cheap on frames between them. dtSim is 0 while the game is paused.
 function autopilot.update(dtReal, dtSim)
   checkTimer = checkTimer + dtReal
   simTime = simTime + (dtSim or dtReal)
+  hazardTimer = hazardTimer + dtReal
+  if active and not recovery and hazardTimer >= HAZARD.interval then
+    local veh = getObjectByID(active.vehicleId)
+    if veh then updateHazard(veh, hazardTimer) end
+    hazardTimer = 0
+  end
   if checkTimer < CHECK_INTERVAL then return end
   local elapsed, elapsedSim = checkTimer, simTime
   checkTimer, simTime = 0, 0
