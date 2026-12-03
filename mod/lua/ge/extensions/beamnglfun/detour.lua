@@ -18,6 +18,11 @@ local REVERSE_SPEED = 2.5    -- m/s
 local STEP = 3               -- m between path points
 local RAY_HEIGHT = 0.6       -- m above the ground for the obstacle rays, under most branches
 local SURFACE_PROBE = 3      -- m above a path point where the ground search starts
+local BACK_SWING = 3          -- m sideways at the end of a reverse that turns, to point the car past what stopped it
+local ROAD_JOIN = 12         -- m along the road beyond the closest point where a path back to the road ends
+local ROAD_SPEED = 4         -- m/s back to the road over rough ground
+local ESCAPE_BACK = 6        -- m reversed first when the straight way to the road is blocked
+local ESCAPE_SIDE = 4        -- m to the side of that reverse
 local UP = vec3(0, 0, 1)
 
 -- The ground footprint of an oriented box along a horizontal axis. Returns the lowest and highest
@@ -135,15 +140,85 @@ function detour.around(veh, avoidSide)
   return {path = path, duration = length / DRIVE_SPEED, side = chosen.side}
 end
 
--- Plans a straight reverse of REVERSE_DISTANCE m. Returns {path, duration}.
-function detour.back(veh)
+-- Plans a reverse of REVERSE_DISTANCE m: straight, or swinging BACK_SWING m to side (1 right, -1 left)
+-- so the nose turns away from what is in front. Returns {path, duration}.
+function detour.back(veh, side)
   local pos, forward, right = frame(veh)
   local path, count = {}, math.ceil(REVERSE_DISTANCE / STEP)
   for i = 0, count do
     local along = REVERSE_DISTANCE * i / count
-    path[#path + 1] = point(pos, forward, right, -along, 0, along / REVERSE_SPEED)
+    local lateral = (side or 0) * BACK_SWING * smoothstep(along / REVERSE_DISTANCE)
+    path[#path + 1] = point(pos, forward, right, -along, lateral, along / REVERSE_SPEED)
   end
   return {path = path, duration = REVERSE_DISTANCE / REVERSE_SPEED}
+end
+
+-- The closest point on the road network to pos, the road's horizontal direction there, and how far
+-- pos lies beyond the road's edge (0 on the road). Returns nil when the level has no road nearby.
+local function closestRoad(pos)
+  local node1, node2, distance = map.findClosestRoad(pos)
+  if not node1 then return nil end
+  local nodes = map.getMap().nodes
+  local a, b = nodes[node1], nodes[node2]
+  if not (a and b) then return nil end
+  local from, to = vec3(a.pos), vec3(b.pos)
+  local segment = to - from
+  local share = math.max(0, math.min(1, (pos - from):dot(segment) / math.max(segment:dot(segment), 1e-6)))
+  local radius = ((a.radius or 0) + (b.radius or 0)) * 0.5
+  return from + segment * share, vec3(segment.x, segment.y, 0):normalized(), math.max(0, distance - radius)
+end
+
+-- How far the car is beyond the edge of the nearest road in m (0 on it), or nil without roads.
+function detour.offRoad(veh)
+  local _, _, beyond = closestRoad(vec3(veh:getPosition()))
+  return beyond
+end
+
+-- Appends scriptai points from a to b every STEP m, reached at speed m/s from time t. Returns the new t.
+local function appendLeg(path, a, b, t, speed)
+  local length = (b - a):length()
+  local count = math.max(1, math.ceil(length / STEP))
+  for i = 1, count do
+    local p = a + (b - a) * (i / count)
+    local ground = be:getSurfaceHeightBelow(p + UP * SURFACE_PROBE)
+    if ground and ground > p.z - SURFACE_PROBE then p.z = ground end
+    path[#path + 1] = {x = p.x, y = p.y, z = p.z, t = t + length * i / count / speed}
+  end
+  return t + length / speed
+end
+
+-- Plans a drive back onto the nearest road, joining it in the car's general direction: straight when
+-- nothing static is in the way, else reversing first, to side (1 right, -1 left) before the other side.
+-- Returns {path, duration}, or nil without a road nearby.
+function detour.toRoad(veh, side)
+  local pos, forward, right = frame(veh)
+  local roadPoint, roadDirection = closestRoad(pos)
+  if not roadPoint then return nil end
+  if roadDirection:dot(forward) < 0 then roadDirection = roadDirection * -1 end
+  local join = roadPoint + roadDirection * ROAD_JOIN
+  side = side or 1
+  local back = pos - forward * ESCAPE_BACK
+  local routes = {{}, {back + right * (ESCAPE_SIDE * side)}, {back - right * (ESCAPE_SIDE * side)}, {back}}
+  local chosen = routes[1]
+  for _, vias in ipairs(routes) do
+    local last, isOpen = pos, true
+    for _, via in ipairs(vias) do
+      isOpen = isOpen and isClear(last, via)
+      last = via
+    end
+    if isOpen and isClear(last, roadPoint) then
+      chosen = vias
+      break
+    end
+  end
+  local path, t, last = {{x = pos.x, y = pos.y, z = pos.z, t = 0}}, 0, pos
+  for _, via in ipairs(chosen) do
+    t = appendLeg(path, last, via, t, REVERSE_SPEED)
+    last = via
+  end
+  t = appendLeg(path, last, roadPoint, t, ROAD_SPEED)
+  t = appendLeg(path, roadPoint, join, t, ROAD_SPEED)
+  return {path = path, duration = t}
 end
 
 -- The vehicle Lua that drives path with the script AI. The loop type "none" keeps scriptai from

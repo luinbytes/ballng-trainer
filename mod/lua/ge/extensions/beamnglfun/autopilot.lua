@@ -43,6 +43,15 @@ local STUCK = {speed = 1.5, seconds = 12, rewindSeconds = 3, resumeDelay = 1.5, 
 -- detour's planned duration before the AI takes over again. A second detour within retryWindow s tries
 -- the other side first.
 local CHASED = {slowSpeed = 4, slowSeconds = 1, stuckSeconds = 2.5, slack = 2, retryWindow = 20}
+-- Stuck detection that low speed alone misses. Progress: the car must have moved minDistance m in a
+-- straight line over the last window s (chasedWindow s in a pursuit), so wheel spin, rocking back and
+-- forth, and crawling into bushes count as stuck while the speedometer still moves. Off road: farther
+-- than offRoadDistance m beyond the nearest road's edge for offRoadSeconds makes the car drive back to
+-- it. Neither is checked in the first grace s after the AI starts, while it gets going. The first
+-- escapes driven within escapeWindow s come before the rewind (only escapes during a pursuit), each
+-- reversing to the next of escapeSides.
+local PROGRESS = {window = 15, chasedWindow = 6, minDistance = 10, offRoadDistance = 6, offRoadSeconds = 3, grace = 5,
+  escapes = 2, escapeWindow = 60, escapeSides = {1, -1, 0}}
 
 -- Every interval s the closest approach of each nearby vehicle is predicted (hazard.lua). A conflict
 -- within horizon s caps the speed at a share of the current speed, from minShare when it is about to
@@ -83,6 +92,14 @@ local drivenSinceEngage = 0 -- m driven since the autopilot last started
 local hazardTimer, hazardClearTime = 0, 0
 local hazardCommand        -- vehicle Lua slowing the AI for the current predicted conflict, nil when none
 local hazardId             -- vehicle id of that conflict
+local progressSamples = {} -- {pos, time} of the car every check since the AI started, oldest first
+local driveTime = 0        -- s of simulated time since the AI started
+local offRoadTime = 0      -- s of simulated time beyond PROGRESS.offRoadDistance
+local escapes = {count = 0, age = math.huge} -- escape maneuvers driven, and s since the newest
+
+local function resetProgress()
+  progressSamples, driveTime, offRoadTime = {}, 0, 0
+end
 
 -- With a margin or a cap the controller below sets the speed from the road under the car. Plain posted
 -- limits use the AI's own legal mode, which also slows down ahead of a lower limit.
@@ -156,6 +173,7 @@ function autopilot.engage(label, build, kind)
   last = {label = label, build = build, kind = kind}
   status, fleeing, copNearDistance, clearTime, sentSpeed, stuckTime, recovery = "", nil, nil, 0, nil, 0, nil
   drivenSinceEngage, hazardCommand, hazardId, hazardClearTime = 0, nil, nil, 0
+  resetProgress()
   useChaseCamera()
 end
 
@@ -221,6 +239,7 @@ local function adoptEarthAutodrive()
   active = {label = "GPS autodrive", vehicleId = veh:getId(), build = autopilot.buildEarthDrive, kind = "earth"}
   last = {label = active.label, build = active.build, kind = "earth"}
   status, fleeing, copNearDistance, clearTime, sentSpeed, stuckTime, recovery = "", nil, nil, 0, nil, 0, nil
+  resetProgress()
 end
 
 function autopilot.getTrafficData()
@@ -362,10 +381,11 @@ end
 
 -- Hands the car to the script AI along plan.path. BeamNG.Earth's autodrive is paused first, or its
 -- next path would take the AI back. then: "detour" plans a detour when the reverse ends.
-local function startDetour(veh, plan, newStatus, thenAction)
+local function startDetour(veh, plan, newStatus, thenAction, doneStatus)
   if active.kind == "earth" then earth.setAutodrive(false) end
   veh:queueLuaCommand(detour.command(plan.path))
-  recovery = {phase = "detour", timer = plan.duration + CHASED.slack, thenAction = thenAction}
+  recovery = {phase = "detour", timer = plan.duration + CHASED.slack, thenAction = thenAction,
+    doneStatus = doneStatus or "Got around the block."}
   if plan.side then lastDetour = {side = plan.side, age = 0} end
   status = newStatus
 end
@@ -392,27 +412,51 @@ local function updateRecovery(veh, elapsedSim)
     recovery = {phase = "settle", timer = STUCK.resumeDelay}
     return true
   end
-  local phase, thenAction = recovery.phase, recovery.thenAction
+  local doneStatus, thenAction = recovery.doneStatus, recovery.thenAction
   recovery = nil
   if thenAction == "detour" and tryDetour(veh) then return true end
   fleeing, copNearDistance = nil, nil
   resume()
-  status = phase == "detour" and "Got around the block." or "Freed a stuck car."
+  status = doneStatus or "Freed a stuck car."
   return true
 end
 
--- During a pursuit: a detour around vehicles across the lane, or a reverse when stuck with nothing in
--- front. Returns true when a maneuver started.
-local function updateChasedStuck(veh, speed, elapsedSim)
+-- Records the car's position. Returns true when it moved less than PROGRESS.minDistance m over the
+-- last window s.
+local function isWithoutProgress(pos, window)
+  progressSamples[#progressSamples + 1] = {pos = pos, time = driveTime}
+  while #progressSamples > 1 and driveTime - progressSamples[2].time >= window do table.remove(progressSamples, 1) end
+  local oldest = progressSamples[1]
+  return driveTime - oldest.time >= window and oldest.pos:distance(pos) < PROGRESS.minDistance
+end
+
+-- Drives the car out with the script AI, never teleporting: back to the road when it is off it, around
+-- vehicles across its lane, else a reverse that swings to the next side.
+local function escape(veh, beyond)
+  if escapes.age > PROGRESS.escapeWindow then escapes.count = 0 end
+  local side = PROGRESS.escapeSides[escapes.count % #PROGRESS.escapeSides + 1]
+  escapes.count, escapes.age = escapes.count + 1, 0
+  local toRoad = beyond and beyond > PROGRESS.offRoadDistance and detour.toRoad(veh, side ~= 0 and side or 1)
+  if toRoad then
+    startDetour(veh, toRoad, "Off the road, driving back to it.", nil, "Back on the road.")
+  elseif not tryDetour(veh) then
+    startDetour(veh, detour.back(veh, side), fleeing and "Stuck in a chase, backing up." or "Stuck, backing up.",
+      nil, "Freed a stuck car.")
+  end
+end
+
+-- During a pursuit: a detour around vehicles across the lane, or an escape when stuck or without
+-- progress. Returns true when a maneuver started.
+local function updateChasedStuck(veh, speed, elapsedSim, isSettled, isStalled, beyond)
   slowTime = speed < CHASED.slowSpeed and slowTime + elapsedSim or 0
   stuckTime = speed < STUCK.speed and stuckTime + elapsedSim or 0
   if slowTime >= CHASED.slowSeconds and tryDetour(veh) then
     slowTime, stuckTime = 0, 0
     return true
   end
-  if stuckTime < CHASED.stuckSeconds then return false end
+  if (stuckTime < CHASED.stuckSeconds or not isSettled) and not isStalled then return false end
   slowTime, stuckTime = 0, 0
-  startDetour(veh, detour.back(veh), "Stuck in a chase, backing up.")
+  escape(veh, beyond)
   return true
 end
 
@@ -420,17 +464,36 @@ end
 -- recovery runs. The takeover watch is stopped first so the paused AI does not count as the AI giving up.
 local function updateStuck(veh, elapsedSim)
   sinceRewind = sinceRewind + elapsedSim
+  escapes.age = escapes.age + elapsedSim
   if lastDetour then lastDetour.age = lastDetour.age + elapsedSim end
   if recovery then return updateRecovery(veh, elapsedSim) end
   if active.kind == "traffic" or elapsedSim <= 0 then return false end
   local vx, vy, vz = veh:getVelocityXYZ()
   local speed = math.sqrt(vx * vx + vy * vy + vz * vz)
   drivenSinceEngage = drivenSinceEngage + speed * elapsedSim
-  if fleeing then return updateChasedStuck(veh, speed, elapsedSim) end
+  driveTime = driveTime + elapsedSim
+  local isSettled = driveTime >= PROGRESS.grace
+  -- Moving faster than CHASED.slowSpeed right now is progress the next samples will show.
+  local isStalled = isSettled
+    and isWithoutProgress(vec3(veh:getPosition()), fleeing and PROGRESS.chasedWindow or PROGRESS.window)
+    and speed < CHASED.slowSpeed
+  local beyond = detour.offRoad(veh)
+  offRoadTime = isSettled and beyond and beyond > PROGRESS.offRoadDistance and offRoadTime + elapsedSim or 0
+  if fleeing then
+    return updateChasedStuck(veh, speed, elapsedSim, isSettled, isStalled or offRoadTime >= PROGRESS.offRoadSeconds, beyond)
+  end
   slowTime = 0
   stuckTime = speed < STUCK.speed and stuckTime + elapsedSim or 0
-  if stuckTime < STUCK.seconds then return false end
+  if offRoadTime >= PROGRESS.offRoadSeconds then
+    escape(veh, beyond)
+    return true
+  end
+  if stuckTime < STUCK.seconds and not isStalled then return false end
   stuckTime = 0
+  if drivenSinceEngage >= STUCK.minDriven and (escapes.age > PROGRESS.escapeWindow or escapes.count < PROGRESS.escapes) then
+    escape(veh, beyond)
+    return true
+  end
   if active.kind == "earth" then earth.setAutodrive(false) end
   veh:queueLuaCommand("ai.setMode('disabled') if beamnglfun_car then beamnglfun_car.watchTakeover(false) end")
   if drivenSinceEngage < STUCK.minDriven then
