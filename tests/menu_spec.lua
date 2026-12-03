@@ -1180,6 +1180,26 @@ case('a stuck car tries two driven escapes before rewinding, then teleports if s
   eq(game.find('teleportToLastRoad'), nil, 'a moving car is left alone')
 end)
 
+case('a car held off the road tries two driven escapes before rewinding', function()
+  local menu = openMenu('Drive')
+  map.findClosestRoad = function(pos) return 'n1', 'n2', math.abs(pos.y) end
+  mock.scriptLabel('Button', 'Roam', true)
+  frame(menu)
+  game.player.vel = vec3(15, 0, 0)
+  runFor(menu, 4)
+  game.player.pos = vec3(60, 12, 0)
+  -- Keep reporting speed so only the off-road timer can trigger recovery.
+  runFor(menu, 35)
+  local escapes = 0
+  for _, command in ipairs(game.player.queued) do
+    if command:find('ai.startFollowing', 1, true) then escapes = escapes + 1 end
+  end
+  eq(escapes, 2, 'drive-back attempts')
+  has(lastQueued(game.player), 'recovery.startRecovering()')
+  runFor(menu, 12)
+  assert(game.find('teleportToLastRoad'), 'still off the road after the rewind')
+end)
+
 case('paused physics never counts as stuck', function()
   local menu = openMenu('Drive')
   mock.scriptLabel('Button', 'Roam', true)

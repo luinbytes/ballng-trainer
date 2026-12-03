@@ -479,18 +479,16 @@ local function updateStuck(veh, elapsedSim)
     and speed < CHASED.slowSpeed
   local beyond = detour.offRoad(veh)
   offRoadTime = isSettled and beyond and beyond > PROGRESS.offRoadDistance and offRoadTime + elapsedSim or 0
+  local isStuckOffRoad = offRoadTime >= PROGRESS.offRoadSeconds
   if fleeing then
-    return updateChasedStuck(veh, speed, elapsedSim, isSettled, isStalled or offRoadTime >= PROGRESS.offRoadSeconds, beyond)
+    return updateChasedStuck(veh, speed, elapsedSim, isSettled, isStalled or isStuckOffRoad, beyond)
   end
   slowTime = 0
   stuckTime = speed < STUCK.speed and stuckTime + elapsedSim or 0
-  if offRoadTime >= PROGRESS.offRoadSeconds then
-    escape(veh, beyond)
-    return true
-  end
-  if stuckTime < STUCK.seconds and not isStalled then return false end
+  if not isStuckOffRoad and stuckTime < STUCK.seconds and not isStalled then return false end
   stuckTime = 0
-  if drivenSinceEngage >= STUCK.minDriven and (escapes.age > PROGRESS.escapeWindow or escapes.count < PROGRESS.escapes) then
+  if (isStuckOffRoad or drivenSinceEngage >= STUCK.minDriven)
+    and (escapes.age > PROGRESS.escapeWindow or escapes.count < PROGRESS.escapes) then
     escape(veh, beyond)
     return true
   end
