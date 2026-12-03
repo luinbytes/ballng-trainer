@@ -10,9 +10,9 @@ local autopilot = {}
 
 local MS_TO_KMH = 3.6
 -- A police car within nearDistance m makes the AI keep to the posted limit, since speeding near police
--- starts a pursuit (gameplay/police.lua score levels). A pursuit of the player makes it flee. After the
--- pursuit ends and every police car has stayed beyond clearDistance m for clearSeconds, the
--- interrupted mode resumes.
+-- starts a pursuit (gameplay/police.lua score levels). A pursuit of the player makes it run (see
+-- RUN_COMMAND) or flee. After the pursuit ends and every police car has stayed beyond clearDistance m
+-- for clearSeconds, the interrupted mode resumes.
 local COP_AVOIDANCE = {nearDistance = 120, clearDistance = 250, clearSeconds = 5}
 local CHECK_INTERVAL = 0.5        -- s between police, speed limit, stuck, and BeamNG.Earth checks
 local SPEED_RESEND_DELTA = 0.5    -- m/s the target speed must change by before it is sent again
@@ -21,11 +21,20 @@ local SPEED_RESEND_DELTA = 0.5    -- m/s the target speed must change by before 
 local AWARENESS = {default = 0.25, avoiding = 0.5, police = 0.9}
 local NEAR_POLICE_COMMAND = string.format("ai.setSpeedMode('legal') ai.setParameters({awarenessForceCoef = %f})",
   AWARENESS.police)
+-- The police arrest a car that stays slow within 20 m of a slow police car for 5 s, and give up once
+-- they stay 200 m away (80 m out of sight) for 45 s (gameplay/traffic/vehicle.lua pursuit timers). So
+-- a chased AI with somewhere to go keeps driving there flat out, swerving around every car, police
+-- included. Flee mode (ai.lua fleePlan) is slow and turns back toward the police on a sparse road
+-- network, so it is kept only for modes without a destination.
+local RUN_COMMAND = string.format("ai.setAggression(1) ai.setAvoidCars('on') ai.driveInLane('off') "
+  .. "ai.setSpeedMode('off') ai.setParameters({awarenessForceCoef = %f})", AWARENESS.police)
 -- Slower than speed m/s for seconds of simulated time counts as stuck. The first fix is the game's own
 -- rewind along the path the car drove (rewindSeconds of it); stuck again within retryWindow s of that
 -- means the rewind did not help, so the car goes to the last road instead. Traffic mode is left alone
 -- because it waits at red lights.
-local STUCK = {speed = 1.5, seconds = 12, rewindSeconds = 3, resumeDelay = 1.5, retryWindow = 60}
+-- During a pursuit the car is moved to the last road after chasedSeconds, well inside the 5 s arrest
+-- time, and the slower rewind is skipped.
+local STUCK = {speed = 1.5, seconds = 12, chasedSeconds = 2.5, rewindSeconds = 3, resumeDelay = 1.5, retryWindow = 60}
 
 autopilot.COP_NEAR_DISTANCE = COP_AVOIDANCE.nearDistance
 
@@ -34,13 +43,13 @@ autopilot.COP_NEAR_DISTANCE = COP_AVOIDANCE.nearDistance
 -- 300). The AI's limit speed mode is a ceiling, so it still brakes for corners at any percentage.
 autopilot.settings = {
   aggression = 0.5, speedLimitKmh = 0, followPostedLimits = true, limitPercent = 100,
-  driveInLane = true, avoidCars = true, avoidCops = false, takeOverEarth = true,
+  driveInLane = true, avoidCars = true, avoidCops = false, takeOverEarth = true, chaseCamera = true,
 }
 
 local active               -- {label, vehicleId, build, kind, destination} while the AI drives
 local last                 -- {label, build, kind} for resuming
 local status = ""
-local fleeing              -- {id, distance} of the police car being fled from
+local fleeing              -- {id, distance, isRunning} of the nearest police car during a pursuit
 local copNearDistance      -- m to the nearest police car while it keeps the AI at the limit, else nil
 local clearTime, checkTimer, simTime = 0, 0, 0
 local stuckTime = 0        -- s of simulated time below STUCK.speed
@@ -77,10 +86,18 @@ end
 -- Appended to every path BeamNG.Earth gives the AI (earth.overridePaths), so the Drive page settings
 -- replace the ones Earth passes to ai.driveUsingPath.
 local function earthPathSuffix(ids)
-  if not (active and active.kind == "earth") or fleeing then return nil end
+  if not (active and active.kind == "earth") then return nil end
   earthPathEnd = ids[#ids]
   sentSpeed = nil
+  if fleeing then return RUN_COMMAND end
   return autopilot.settingsCommand(false) .. (copNearDistance and (" " .. NEAR_POLICE_COMMAND) or "")
+end
+
+-- The chase camera stays behind the car through rewinds and teleports. The orbit and external cameras
+-- keep their own angle and end up beside or in front of the car after one.
+local function useChaseCamera()
+  if not (autopilot.settings.chaseCamera and core_camera) then return end
+  if core_camera.getActiveCamName(0) ~= "chase" then core_camera.setByName(0, "chase") end
 end
 
 local function watchCommand(kind)
@@ -107,6 +124,7 @@ function autopilot.engage(label, build, kind)
   active = {label = label, vehicleId = veh:getId(), build = build, kind = kind, destination = destination}
   last = {label = label, build = build, kind = kind}
   status, fleeing, copNearDistance, clearTime, sentSpeed, stuckTime, recovery = "", nil, nil, 0, nil, 0, nil
+  useChaseCamera()
 end
 
 -- Forgets the active autopilot after the vehicle or BeamNG.Earth ended it.
@@ -204,17 +222,19 @@ local function findNearestCop(origin, trafficData)
   return nearest, nearestDistance
 end
 
--- Flee mode plans roads away from the target vehicle (ai.lua fleePlan). With a destination node it
--- plans toward that node while staying away (graphpath getPathAwayFrom), and an unknown node falls
--- back to plain fleeing. Car avoidance on and lane keeping off let it swerve through traffic.
+-- With a destination (a BeamNG.Earth route or a drive-to node) the AI keeps driving it with
+-- RUN_COMMAND; BeamNG.Earth's next path parts get the same suffix. Without one, flee mode plans roads
+-- away from the police car (ai.lua fleePlan), with car avoidance on and lane keeping off.
 local function startFleeing(veh, cop, distance)
-  if active.kind == "earth" then earth.setAutodrive(false) end
-  local destination = active.kind == "earth" and earthPathEnd or active.destination
+  local isRunning = active.kind == "earth" or active.destination ~= nil
+  fleeing, clearTime = {id = cop:getId(), distance = distance, isRunning = isRunning}, 0
+  if isRunning then
+    veh:queueLuaCommand(RUN_COMMAND)
+    return
+  end
   veh:queueLuaCommand(string.format(
-    "ai.setMode('flee') ai.setTargetObjectID(%d)%s ai.setAvoidCars('on') ai.driveInLane('off') ai.setSpeedMode('off')"
-      .. " ai.setParameters({awarenessForceCoef = %f})",
-    cop:getId(), destination and string.format(" ai.setTarget(%q)", tostring(destination)) or "", AWARENESS.police))
-  fleeing, clearTime = {id = cop:getId(), distance = distance}, 0
+    "ai.setMode('flee') ai.setTargetObjectID(%d) ai.setAvoidCars('on') ai.driveInLane('off') ai.setSpeedMode('off')"
+      .. " ai.setParameters({awarenessForceCoef = %f})", cop:getId(), AWARENESS.police))
 end
 
 local function resume()
@@ -252,10 +272,10 @@ local function updateCopAvoidance(veh, elapsed)
   if pursuit > 0 or (cop and distance <= COP_AVOIDANCE.clearDistance) then
     clearTime = 0
     if not cop then return true end
-    if cop:getId() ~= fleeing.id and distance <= COP_AVOIDANCE.nearDistance then
+    if not fleeing.isRunning and cop:getId() ~= fleeing.id and distance <= COP_AVOIDANCE.nearDistance then
       veh:queueLuaCommand(string.format("ai.setTargetObjectID(%d)", cop:getId()))
     end
-    fleeing = {id = cop:getId(), distance = distance}
+    fleeing.id, fleeing.distance = cop:getId(), distance
     return true
   end
   clearTime = clearTime + elapsed
@@ -328,11 +348,11 @@ local function updateStuck(veh, elapsedSim)
     return false
   end
   stuckTime = stuckTime + elapsedSim
-  if stuckTime < STUCK.seconds then return false end
+  if stuckTime < (fleeing and STUCK.chasedSeconds or STUCK.seconds) then return false end
   stuckTime = 0
   if active.kind == "earth" then earth.setAutodrive(false) end
   veh:queueLuaCommand("ai.setMode('disabled') if beamnglfun_car then beamnglfun_car.watchTakeover(false) end")
-  if sinceRewind > STUCK.retryWindow then
+  if sinceRewind > STUCK.retryWindow and not fleeing then
     -- vehicle/recovery.lua startRecovering: the animated rewind the recover key does.
     veh:queueLuaCommand("recovery.startRecovering()")
     recovery, sinceRewind = {phase = "rewind", timer = STUCK.rewindSeconds}, 0
@@ -363,7 +383,7 @@ function autopilot.update(dtReal, dtSim)
     return
   end
   if updateStuck(veh, elapsedSim) then return end
-  if active.kind == "earth" and not fleeing and not earth.isAutodriving() then
+  if active.kind == "earth" and not earth.isAutodriving() then
     stopWatching(active.vehicleId)
     release("BeamNG.Earth ended the autodrive: car damaged, GPS cleared, or level left.")
     return
@@ -372,10 +392,11 @@ function autopilot.update(dtReal, dtSim)
   if not fleeing then updateSpeed(veh) end
 end
 
--- What the status rows show: the mode label or nil when off, the fleeing distance or nil, the last
--- status message ("" when there is none), and the distance to a police car the AI slows down for or nil.
+-- What the status rows show: the mode label or nil when off, the distance to the nearest police car
+-- during a pursuit or nil, the last status message ("" when there is none), the distance to a police car
+-- the AI slows down for or nil, and whether the chased AI keeps driving to its destination.
 function autopilot.state()
-  return active and active.label, fleeing and fleeing.distance, status, copNearDistance
+  return active and active.label, fleeing and fleeing.distance, status, copNearDistance, fleeing and fleeing.isRunning
 end
 
 function autopilot.canResume() return active == nil and last ~= nil end

@@ -11,6 +11,7 @@ local earth = require("ge/extensions/beamnglfun/earth")
 local autopilot = require("ge/extensions/beamnglfun/autopilot")
 local hud = require("ge/extensions/beamnglfun/hud")
 local grab = require("ge/extensions/beamnglfun/grab")
+local fun = require("ge/extensions/beamnglfun/fun")
 local max, floor, pi, cos, sin, random = math.max, math.floor, math.pi, math.cos, math.sin, math.random
 
 local WINDOW_TITLE = "beam.ng(l) fun"
@@ -47,7 +48,7 @@ local TRACK_LOOP_DISTANCE = 30     -- m, a recording that ends this close to its
 local TRACK_STAGGER_POINTS = 3     -- track points between the start positions of racing vehicles
 local ROAD_SEARCH_RADIUS = 1000    -- m around a destination to look for a road node
 
-local AVOID_COPS_LABEL = "Avoid cops (no speeding near, flee chases)"
+local AVOID_COPS_LABEL = "Avoid cops (no speeding near, outrun chases)"
 local COORDINATE_LENGTH = 160      -- characters, long enough for a pasted map link
 local EARTH_STOPS_MAX = 10         -- BeamNG.Earth routes through at most 10 waypoints plus the destination (gps.lua MAX_VIA)
 
@@ -101,13 +102,13 @@ local driveSettings = autopilot.settings
 local aggressionValue = im.FloatPtr(driveSettings.aggression)
 local speedLimitValue = im.FloatPtr(driveSettings.speedLimitKmh)
 local limitPercentValue = im.FloatPtr(driveSettings.limitPercent)
-local isFollowingPosted = im.BoolPtr(driveSettings.followPostedLimits)
-local isDrivingInLane = im.BoolPtr(driveSettings.driveInLane)
-local isAvoidingCars = im.BoolPtr(driveSettings.avoidCars)
-local isAvoidingCops = im.BoolPtr(driveSettings.avoidCops)
-local isTakingOverEarth = im.BoolPtr(driveSettings.takeOverEarth)
 local lapsValue = im.FloatPtr(3)
 local autopilotTargetId
+-- One BoolPtr per boolean drive setting, keyed like autopilot.settings.
+local driveFlags = {}
+for _, key in ipairs({"followPostedLimits", "driveInLane", "avoidCars", "avoidCops", "takeOverEarth", "chaseCamera"}) do
+  driveFlags[key] = im.BoolPtr(driveSettings[key])
+end
 
 local coordinateText = im.ArrayChar(COORDINATE_LENGTH, "")
 local earthStops = {}      -- array of {lat, lon}, driven in order before the typed destination
@@ -272,11 +273,7 @@ local function syncDriveSettings()
   driveSettings.aggression = aggressionValue[0]
   driveSettings.speedLimitKmh = speedLimitValue[0]
   driveSettings.limitPercent = limitPercentValue[0]
-  driveSettings.followPostedLimits = isFollowingPosted[0]
-  driveSettings.driveInLane = isDrivingInLane[0]
-  driveSettings.avoidCars = isAvoidingCars[0]
-  driveSettings.avoidCops = isAvoidingCops[0]
-  driveSettings.takeOverEarth = isTakingOverEarth[0]
+  for key, flag in pairs(driveFlags) do driveSettings[key] = flag[0] end
 end
 
 local function applyDriveSettings()
@@ -288,9 +285,7 @@ end
 local function loadDriveSettings()
   aggressionValue[0], speedLimitValue[0], limitPercentValue[0] = driveSettings.aggression, driveSettings.speedLimitKmh,
     driveSettings.limitPercent
-  isFollowingPosted[0], isDrivingInLane[0], isAvoidingCars[0] = driveSettings.followPostedLimits, driveSettings.driveInLane,
-    driveSettings.avoidCars
-  isAvoidingCops[0], isTakingOverEarth[0] = driveSettings.avoidCops, driveSettings.takeOverEarth
+  for key, flag in pairs(driveFlags) do flag[0] = driveSettings[key] end
 end
 
 -- Returns the typed coordinates as {lat, lon}, or nil after setting earthStatus.
@@ -835,6 +830,10 @@ local function drawWorldPage()
   end)
 end
 
+local function drawFunPage()
+  fun.draw(drawSlider, function(speed) simSpeedValue[0] = speed end)
+end
+
 local function drawTargetList()
   local player = getPlayerVehicle(0)
   local origin = player and vec3(player:getPosition())
@@ -876,10 +875,10 @@ local function drawModeRow(row)
 end
 
 local function drawAutopilotState()
-  local label, fleeDistance, status, copNearDistance = autopilot.state()
+  local label, fleeDistance, status, copNearDistance, isRunning = autopilot.state()
   arc.field("Mode", label or "off", label and "accent" or "muted")
   if fleeDistance then
-    arc.field("Police", string.format("chase, fleeing, %.0f m away", fleeDistance), "danger")
+    arc.field("Police", string.format("chase, %s, %.0f m away", isRunning and "outrunning" or "fleeing", fleeDistance), "danger")
   elseif copNearDistance then
     arc.field("Police", string.format("%.0f m away, keeping the limit", copNearDistance), "warning")
   end
@@ -920,7 +919,8 @@ local function drawGpsPage()
     arc.text("Takes 36.5785, -118.2923, degrees-minutes-seconds, or a map link.", true)
   end)
   arc.card("Takeover", function()
-    if arc.toggle("Take over BeamNG.Earth autodrive", isTakingOverEarth) then syncDriveSettings() end
+    if arc.toggle("Take over BeamNG.Earth autodrive", driveFlags.takeOverEarth) then syncDriveSettings() end
+    if arc.toggle("Chase camera while the autopilot drives", driveFlags.chaseCamera) then syncDriveSettings() end
     arc.text("An autodrive started from the map (M) also uses the Drive page style and Avoid cops. "
       .. "Pressing the brake takes control back.", true)
   end)
@@ -948,14 +948,14 @@ local function drawDrivePage()
 
   arc.card("Driving style", function()
     drawSlider("Aggression", aggressionValue, AGGRESSION_MIN, AGGRESSION_MAX, "%.2f", applyDriveSettings)
-    if arc.toggle("Follow posted limits", isFollowingPosted) then applyDriveSettings() end
-    if isFollowingPosted[0] then
+    if arc.toggle("Follow posted limits", driveFlags.followPostedLimits) then applyDriveSettings() end
+    if driveFlags.followPostedLimits[0] then
       drawSlider("Speed (% of posted limit)", limitPercentValue, LIMIT_PERCENT_MIN, LIMIT_PERCENT_MAX, "%.0f%%", applyDriveSettings)
     end
     drawSlider("Speed cap (km/h, 0 = none)", speedLimitValue, 0, SPEED_LIMIT_MAX, "%.0f", applyDriveSettings)
-    if arc.toggle("Drive in lane", isDrivingInLane) then applyDriveSettings() end
-    if arc.toggle("Avoid cars", isAvoidingCars) then applyDriveSettings() end
-    if arc.toggle(AVOID_COPS_LABEL, isAvoidingCops) then applyDriveSettings() end
+    if arc.toggle("Drive in lane", driveFlags.driveInLane) then applyDriveSettings() end
+    if arc.toggle("Avoid cars", driveFlags.avoidCars) then applyDriveSettings() end
+    if arc.toggle(AVOID_COPS_LABEL, driveFlags.avoidCops) then applyDriveSettings() end
   end)
 
   arc.card("Track", function()
@@ -1060,6 +1060,8 @@ local PAGES = {
     rows = {ROWS.gpsDrive, ROWS.gpsMore, {toggle = "Take over BeamNG.Earth autodrive"}}},
   {id = "world", label = "World", icon = "world", draw = drawWorldPage, lines = 29,
     rows = {ROWS.others, ROWS.othersAi, ROWS.police, {toggle = "ESP: boxes and labels on other vehicles"}}},
+  {id = "fun", label = "Fun", icon = "fun", draw = drawFunPage, lines = 26,
+    rows = {fun.ROWS.timeEffects, fun.ROWS.teardown, fun.ROWS.weather, {slider = fun.LABELS.dayLength}}},
   {id = "spawn", label = "Spawn", icon = "spawn", draw = drawSpawnPage, lines = 12, fixed = LIST_HEIGHT + 6,
     rows = {{toggle = "Replace current vehicle"}}},
   {id = "keys", label = "Keys", icon = "keys", draw = drawKeysPage, lines = 19,
@@ -1121,7 +1123,7 @@ local function onUpdate(dtReal, dtSim)
   -- An autopilot error stops the autopilot so it is logged once instead of every frame.
   local ok, err = pcall(autopilot.update, dtReal, dtSim)
   if not ok then
-    isAvoidingCops[0] = false
+    driveFlags.avoidCops[0] = false
     syncDriveSettings()
     autopilot.stop()
     log("E", "beamnglfun", "autopilot update failed, stopping it and turning Avoid cops off: " .. tostring(err))
@@ -1138,6 +1140,7 @@ local function toggle()
     simSpeedValue[0] = simTimeAuthority.get()
     timeOfDayValue[0] = getTimeOfDayHours()
     loadDriveSettings()
+    fun.load()
   end
 end
 
@@ -1168,7 +1171,7 @@ local function onExtensionUnloaded()
   autopilot.shutdown()
   local veh = getPlayerVehicle(0)
   if veh and isCarStateModified() then pushCarState(veh, NEUTRAL_STATE) end
-  for _, name in ipairs({"arc", "earth", "autopilot", "hud", "grab"}) do package.loaded["ge/extensions/beamnglfun/" .. name] = nil end
+  for _, name in ipairs({"arc", "earth", "autopilot", "hud", "grab", "fun"}) do package.loaded["ge/extensions/beamnglfun/" .. name] = nil end
 end
 
 M.toggle = toggle

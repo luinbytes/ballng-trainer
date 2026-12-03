@@ -339,6 +339,13 @@ arc.icons = {
     line(dl, x + s * 0.1, y + s * 0.5, x + s * 0.9, y + s * 0.5, col, th * 1.5)
     line(dl, x + s * 0.5, y + s * 0.1, x + s * 0.5, y + s * 0.9, col, th * 1.5)
   end,
+  fun = function(dl, x, y, s, col, th)
+    -- A lightning bolt as one zigzag polyline.
+    local points = {{0.6, 0.05}, {0.28, 0.55}, {0.55, 0.55}, {0.4, 0.95}, {0.75, 0.42}, {0.48, 0.42}, {0.6, 0.05}}
+    for i = 1, #points - 1 do
+      line(dl, x + s * points[i][1], y + s * points[i][2], x + s * points[i + 1][1], y + s * points[i + 1][2], col, th)
+    end
+  end,
   keys = function(dl, x, y, s, col, th)
     im.ImDrawList_AddCircle(dl, P(x + s * 0.27, y + s * 0.5), s * 0.2, col, 0, th)
     line(dl, x + s * 0.47, y + s * 0.5, x + s * 0.95, y + s * 0.5, col, th)

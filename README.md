@@ -40,8 +40,8 @@ Drive page (the game's AI drives your car):
 - Drive to the camera position (fly the free camera somewhere first), or to the end of the route set on the big map.
 - Roam, drive in traffic (lane and speed rules), or drive every road of the map.
 - Driving style applies right away, also while driving: aggression, follow posted limits, speed as a percentage of the posted limit (100 to 300, so up to triple; the AI still brakes for corners because its limit speed mode is a ceiling), a speed cap in km/h, drive in lane, and avoid cars. With avoid cars on, the AI bends its path around other cars harder than stock (`awarenessForceCoef` 0.5 instead of 0.25), so it passes traffic instead of braking behind it.
-- Avoid cops: a police car within 120 m makes the AI keep to the posted limit and give it a wider berth (speeding near police is what starts a pursuit). Once the game's police start a pursuit of you, the AI flees from the nearest police car (the game's flee AI, toward your destination when there is one, car avoidance on, lane keeping off) and switches to whichever police car is nearest. After the pursuit ends and every police car has stayed more than 250 m away for 5 s, the interrupted mode resumes. When the police arrest you, the autopilot stops. Police are traffic cars with the police role, plus any car whose config file name contains "police".
-- Stuck recovery: when the car has moved slower than 1.5 m/s for 12 s of game time, the autopilot runs the game's own animated rewind along the path the car drove (the recover key's rewind) for 3 s and starts driving again. Stuck again within a minute, it moves the car to the last road it drove on, facing the driving direction, instead. Traffic mode is left alone, since it waits at red lights.
+- Avoid cops: a police car within 120 m makes the AI keep to the posted limit and give it a wider berth (speeding near police is what starts a pursuit). Once the game's police start a pursuit of you, an AI with somewhere to go (a GPS route or a drive-to destination) keeps driving there flat out: aggression 1, no speed limit, lane keeping off, and a wide berth around every car, police included. The police arrest a car that stays slow within 20 m of a slow police car for 5 s, and give up once they stay 200 m away for 45 s, so speed is what loses them. Modes without a destination use the game's flee AI from the nearest police car. After the pursuit ends and every police car has stayed more than 250 m away for 5 s, the interrupted mode resumes. When the police arrest you, the autopilot stops. Police are traffic cars with the police role, plus any car whose config file name contains "police".
+- Stuck recovery: during a pursuit, a car slower than 1.5 m/s for 2.5 s goes straight to the last road it drove on, well inside the 5 s arrest time. Otherwise, when the car has moved slower than 1.5 m/s for 12 s of game time, the autopilot runs the game's own animated rewind along the path the car drove (the recover key's rewind) for 3 s and starts driving again. Stuck again within a minute, it moves the car to the last road it drove on, facing the driving direction, instead. Traffic mode is left alone, since it waits at red lights.
 - Record a track by driving it; ending near the start makes it a loop. Race track lets the AI drive it for the set number of laps, and Others race it sends every other vehicle around it, each starting a few points further along.
 - Pressing the brake takes control back immediately, and the keys you hold stay applied. Throttle and steering do not end the autopilot. The Mode, Police, and Status rows show what the autopilot is doing and why it stopped (arrived, no route, no road close enough, busted).
 - Signals: the AI only obeys traffic lights in Traffic mode. Routes, GPS drives, and the other modes drive through red lights.
@@ -49,12 +49,13 @@ Drive page (the game's AI drives your car):
 GPS page (needs the [BeamNG.Earth](https://github.com/TecnaGamer/BeamNG.Earth) mod and its level):
 
 - Shows your latitude and longitude, the GPS destination with distance and time left, and the autopilot state.
+- Chase camera while the autopilot drives (on by default): switches to the chase camera when the autopilot starts and after every stuck recovery, since the orbit and external cameras keep their angle through a rewind or teleport and end up beside or in front of the car.
 - Take over BeamNG.Earth autodrive (on by default): an autodrive started from BeamNG.Earth's own map (M) also becomes the menu's autopilot, so the Drive page style, speed percentage, Avoid cops, stuck recovery, and driver takeover apply to it. Every path BeamNG.Earth gives the AI gets the menu settings appended, which replace its own.
 - Type or paste a latitude, longitude (`36.5785, -118.2923`, as Google Maps copies it), degrees-minutes-seconds (`36 34 42.6 N 118 17 32.3 W`), or an OpenStreetMap or Google Maps link. BeamNG.Earth's own parser reads it, the same one its Places search uses.
 - Drive there: plans a GPS route through the added stops (up to 10) to the typed point and lets BeamNG.Earth's autodrive drive it. Add stop appends the typed point to the stops; Clear stops empties them.
 - Teleport there: BeamNG.Earth's teleport; the world loads around you a few seconds later.
 - Drive to map GPS: the autodrive drives to the destination already set on BeamNG.Earth's map (M).
-- Avoid cops pauses the autodrive while fleeing a pursuit and turns it back on after, and pressing the brake takes control back. The status says when you arrive or BeamNG.Earth ends the autodrive itself (car damaged, GPS cleared).
+- Avoid cops keeps the autodrive driving the route flat out during a pursuit, and pressing the brake takes control back. The status says when you arrive or BeamNG.Earth ends the autodrive itself (car damaged, GPS cleared).
 
 World page:
 
@@ -65,6 +66,14 @@ World page:
   - Arrows to off-screen cars: an arrow with the distance at the screen edge for every vehicle within range that is outside the view or behind the camera. Police are red with POLICE, the target is yellow.
   - Speed limit sign: the posted limit of the road under you, at the right edge, with a red number while you are over it.
 - Gravity, simulation speed, and time of day.
+
+Fun page:
+
+- Weather: rain amount in drops (0 to 10000) with Clear, Rain, and Storm presets. Needs a level with a Precipitation object.
+- Day cycle: let time pass, set the length of a full day (1 to 60 minutes), or go back to a real-time 24 hour day.
+- Time: instant slow motion (0.1x, no ramp), back to real time, and pause or resume the simulation.
+- Traffic: the traffic car count, how many of them stay visible (0 to 30), spawn the amount the game picks for your machine, or remove all traffic. Removing traffic also removes traffic police.
+- Car chaos: break every panel off, break the hinges, flatten the tires, open the latches (hood, trunk, doors), and a random factory paint.
 
 Spawn page: filter the model list, pick a model, click a config to spawn it. "Replace current vehicle" swaps your car instead, and Random spawns a random config from the filtered list.
 
@@ -104,6 +113,7 @@ mod/                                            mod root (what gets installed or
   lua/ge/extensions/beamnglfun/autopilot.lua    AI autopilot: modes, speed, police, stuck recovery, Earth takeover
   lua/ge/extensions/beamnglfun/hud.lua          screen overlays: off-screen car arrows, speed limit sign
   lua/ge/extensions/beamnglfun/grab.lua         long-range vehicle grabber and throw
+  lua/ge/extensions/beamnglfun/fun.lua          Fun page: weather, day cycle, time effects, traffic, car chaos
   lua/vehicle/extensions/beamnglfun/car.lua     per-car modifiers, flight, tricks, autopilot takeover (vehicle extension beamnglfun_car)
   lua/ge/extensions/core/input/actions/beamnglfun.json
   settings/inputmaps/keyboard_beamnglfun.json   default keys

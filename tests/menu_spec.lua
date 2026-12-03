@@ -238,6 +238,56 @@ case('AI chase targets the player on every other vehicle', function()
   eq(#game.player.queued, 0, 'player AI untouched')
 end)
 
+case('Fun page: weather, day cycle, instant time effects, traffic, and car chaos', function()
+  game.rain = 300
+  game.timeOfDay = { time = 0, play = true, dayLength = 600 }
+  local traffic = {}
+  _G.gameplay_traffic = {
+    getTrafficVars = function() return { activeAmount = 7 } end,
+    getTrafficAmount = function() return 9 end,
+    setActiveAmount = function(n) traffic.active = n end,
+    setupTraffic = function(n) traffic.setup = n end,
+    deleteVehicles = function() traffic.deleted = true end,
+    getTrafficData = function() return {} end,
+  }
+  local menu = openMenu('Fun')
+  frame(menu)
+  eq(fieldValue('Traffic cars'), '9', 'traffic count shown')
+  mock.scriptLabel('Button', 'Storm', true)
+  frame(menu)
+  eq(game.rain, 8000, 'storm rain')
+  mock.scriptLabel('Button', 'Slow motion', true)
+  frame(menu)
+  eq(game.find('setSimSpeedInstant').args[1], 0.1, 'slow motion is instant')
+  mock.scriptLabel('Button', 'Pause or resume', true)
+  frame(menu)
+  assert(game.find('togglePause'), 'pause toggled')
+  mock.scriptLabel('Button', 'Real-time day', true)
+  frame(menu)
+  eq(game.timeOfDay.dayLength, 86400, 'real-time day length')
+  mock.scriptLabel('Checkbox', '##Time passes', mock.flip)
+  frame(menu)
+  eq(game.timeOfDay.play, false, 'day cycle stopped')
+  mock.scriptLabel('Button', 'Spawn traffic', true)
+  frame(menu)
+  eq(traffic.setup, -1, 'auto traffic amount')
+  mock.scriptLabel('Button', 'Remove traffic', true)
+  frame(menu)
+  eq(traffic.deleted, true, 'traffic removed')
+  mock.scriptLabel('Button', 'Break panels', true)
+  frame(menu)
+  assert(game.find('funstuff.breakAllBreakgroups'), 'panels broken')
+  mock.scriptLabel('Button', 'Flat tires', true)
+  frame(menu)
+  assert(game.find('funstuff.deflateTires'), 'tires deflated')
+  mock.scriptLabel('Button', 'Random paint', true)
+  frame(menu)
+  frame(menu)
+  eq(fieldValue('Traffic cars'), '9', 'page still draws')
+  local text = table.concat(texts(), '|')
+  assert(text:find('This model has no factory paints.', 1, true), 'paint status: ' .. text)
+end)
+
 case('time of day hours map to the engine fraction where 0 is noon', function()
   local menu = openMenu('World')
   mock.scriptLabel('Button', 'Midnight', true)
@@ -831,7 +881,7 @@ local function installTraffic()
   return traffic[1].pursuit
 end
 
-local AVOID_COPS = '##Avoid cops (no speeding near, flee chases)'
+local AVOID_COPS = '##Avoid cops (no speeding near, outrun chases)'
 
 case('avoid cops keeps the posted limit near police, flees a pursuit, and resumes after it', function()
   local menu = openMenu('Drive')
@@ -886,7 +936,7 @@ case('avoid cops keeps the posted limit near police, flees a pursuit, and resume
   eq(fieldValue('Status'), 'Busted: the police stopped the car.', 'busted status')
 end)
 
-case('avoid cops pauses the GPS autodrive during a pursuit and turns it back on after', function()
+case('avoid cops keeps the GPS autodrive running flat out during a pursuit and restores the style after', function()
   local fake = installFakeEarth()
   fake.gpsState = { remaining = 5000, eta = 300 }
   local menu = openMenu('Drive')
@@ -901,19 +951,42 @@ case('avoid cops pauses the GPS autodrive during a pursuit and turns it back on 
   mock.scriptLabel('Button', 'Drive to map GPS', true)
   frame(menu)
   runFor(menu, 0.5)
+  eq(game.cameraName, 'chase', 'the chase camera follows the car')
   eq(fake.isAutodriving, true, 'a police car without a pursuit only slows the autodrive')
   has(fake.gps.aiCommand({ 'a' }), "ai.setSpeedMode('legal')")
   pursuit.mode = 2
   runFor(menu, 0.5)
-  eq(fake.isAutodriving, false, 'autodrive paused')
-  has(lastQueued(game.player), "ai.setMode('flee')")
+  eq(fake.isAutodriving, true, 'autodrive keeps driving the route')
+  has(lastQueued(game.player), "ai.setAggression(1) ai.setAvoidCars('on') ai.driveInLane('off') ai.setSpeedMode('off')")
+  has(fake.gps.aiCommand({ 'a' }), "ai.setSpeedMode('off')")
+  assert(not fake.gps.aiCommand({ 'a' }):find('legal', 1, true), 'new path parts are not slowed near the police')
+  eq(fieldValue('Police'), 'chase, outrunning, 60 m away', 'outrunning row')
   runFor(menu, 2)
-  has(lastQueued(game.player), "ai.setMode('flee')") -- not released while paused
+  assert(not lastQueued(game.player):find('flee', 1, true), 'never flee mode with a route')
   pursuit.mode = 0
   cop.pos = { x = 2000, y = 0, z = 0 }
   runFor(menu, 5.5)
-  eq(fake.isAutodriving, true, 'autodrive back on')
+  eq(fake.isAutodriving, true, 'autodrive still on')
   has(lastQueued(game.player), 'watchTakeover(true, true)')
+  has(fake.gps.aiCommand({ 'a' }), "ai.setAggression(0.5")
+end)
+
+case('a car stuck during a pursuit goes to the last road after 2.5 s, without the rewind', function()
+  local menu = openMenu('Drive')
+  local cop = game.addVehicle(2)
+  cop.partConfig = 'vehicles/fullsize/police.pc'
+  cop.pos = { x = 10, y = 0, z = 0 }
+  local pursuit = installTraffic()
+  pursuit.mode = 1
+  mock.scriptLabel('Checkbox', AVOID_COPS, mock.flip)
+  frame(menu)
+  mock.scriptLabel('Button', 'Roam', true)
+  frame(menu)
+  runFor(menu, 2)
+  assert(not game.find('teleportToLastRoad'), 'not before 2.5 s')
+  runFor(menu, 1)
+  assert(game.find('teleportToLastRoad'), 'moved to the last road')
+  assert(not table.concat(game.commands(game.player), '|'):find('startRecovering', 1, true), 'no rewind while chased')
 end)
 
 case('a stuck car is rewound first, moved to the last road when stuck again, and the AI resumes', function()
@@ -1025,7 +1098,7 @@ case('the sidebar collapses to icons, keeps the state across close and open, and
   local menu = openMenu()
   frame(menu)
   eq(sidebarWidth(), 200, 'expanded width')
-  eq(sidebarLabels(), 'Car, Drive, GPS, World, Spawn, Keys', 'labels')
+  eq(sidebarLabels(), 'Car, Drive, GPS, World, Fun, Spawn, Keys', 'labels')
   mock.scriptLabel('Selectable1', '##arc_sidebar_toggle', true)
   frame(menu)
   mock.reset()

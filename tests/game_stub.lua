@@ -143,6 +143,8 @@ function game.install()
     getRight = function() return vec3(1, 0, 0) end,
     getUp = function() return vec3(0, 0, 1) end,
     getFovRad = function() return math.pi / 3 end,
+    getActiveCamName = function() return game.cameraName end,
+    setByName = function(player, name) game.cameraName = name record('setCamera', player, name) end,
   }
   _G.guihooks = { message = function(msg, ttl, category) record('message', msg, ttl, category) end }
   game.files = {}
@@ -172,8 +174,11 @@ function game.install()
     setGravity = function(g) game.gravity = g record('setGravity', g) end,
     getTimeOfDay = function() return game.timeOfDay end,
     setTimeOfDay = function(t) game.timeOfDay = t record('setTimeOfDay', t) end,
+    getPrecipitation = function() return game.rain end,
+    setPrecipitation = function(drops) game.rain = drops record('setPrecipitation', drops) end,
   }
-  _G.simTimeAuthority = { get = function() return 1 end, set = function(s) record('setSimSpeed', s) end }
+  _G.simTimeAuthority = { get = function() return 1 end, set = function(s) record('setSimSpeed', s) end,
+    setInstant = function(s) record('setSimSpeedInstant', s) end, togglePause = function() record('togglePause') end }
   _G.core_input_bindings = {
     bindings = { { devname = 'keyboard0', contents = game.keyboard } },
     saveBindingsToDisk = function(data) record('saveBindingsToDisk', data) end,
