@@ -219,7 +219,7 @@ case('unwind: error inside muted text (style color and text wrap)', function()
 end)
 
 case('unwind: error inside toggle, slider, and input rows', function()
-  for _, fn in ipairs({ 'Checkbox', 'IsItemDeactivatedAfterEdit', 'InputText' }) do
+  for _, fn in ipairs({ 'Button', 'IsItemDeactivatedAfterEdit', 'InputText' }) do
     mock.reset()
     mock.script(fn, boom)
     expectUnwind(function()
@@ -282,7 +282,7 @@ end)
 
 case('toggle edits the caller pointer and returns changed', function()
   local p = ptr(false)
-  mock.script('Checkbox', function(id, q) eq(id, '##On') eq(q, p) return mock.flip(id, q) end)
+  mock.script('Button', function(id) eq(id, '##On') return true end)
   eq(arc.toggle('On', p), true)
   eq(p[0], true)
   eq(arc.toggle('On', p), false, 'unchanged')
@@ -290,46 +290,40 @@ case('toggle edits the caller pointer and returns changed', function()
   balanced()
 end)
 
-case('releasing a toggle label changes the pointer once', function()
+case('toggle is one focusable button over the label, gap and switch, and no checkbox', function()
   local p = ptr(false)
-  local origin, size = { x = 20, y = 35 }, { x = 14, y = 14 }
-  mock.script('GetItemRectMin', origin)
-  mock.script('GetItemRectSize', size)
-  mock.script('InvisibleButton', true)
-  eq(arc.toggle('On', p), true, 'label release reports changed')
-  eq(p[0], true, 'label click flips the pointer')
+  local textMin, textSize = { x = 20, y = 35 }, { x = 14, y = 14 }
+  mock.script('GetItemRectMin', textMin) -- label text
+  mock.script('GetItemRectSize', textSize)
+  mock.script('GetItemRectMin', { x = 20, y = 30 }) -- button
+  mock.script('Button', true)
+  eq(arc.toggle('On', p), true, 'a click anywhere on the row reports changed')
+  eq(p[0], true, 'and flips the pointer once')
+  eq(mock.counts.Button, 1, 'one button') eq(mock.counts.Checkbox, nil, 'no checkbox')
+  eq(mock.counts.InvisibleButton, nil, 'no second, unfocusable hit box')
   local start = mock.calls[firstIndex('SetCursorScreenPos')].args[1]
-  eq(start.x, 20, 'hit box starts at the label') eq(start.y, 0, 'hit box starts at the row top')
-  -- The hit box covers the row up to the switch, down to the label's bottom (35 + 14), at least one frame high.
-  local hit = mock.calls[firstIndex('InvisibleButton')].args[2]
-  eq(hit.x, 400 - 32 - arc.theme.itemGap, 'hit box width') eq(hit.y, 49, 'hit box height')
+  eq(start.x, 20, 'button starts at the label') eq(start.y, 0, 'button starts at the row top')
+  -- The button spans the whole row, down to the label's bottom (35 + 14), at least one frame high.
+  local button = mock.calls[firstIndex('Button')].args[2]
+  eq(button.x, 400, 'button width is the row') eq(button.y, 49, 'button height')
+  -- Every painted part of the pill lies inside the button rect (x 20..420, y 30..79).
+  local pill = mock.calls[firstIndex('ImDrawList_AddRectFilled', firstIndex('Button'))].args
+  local switchH = math.floor(14 * 1.25 + 0.5)
+  eq(pill[3].x, 20 + 400, 'pill ends at the row edge') eq(pill[2].x, 420 - math.floor(switchH * 1.8 + 0.5), 'pill width')
+  assert(pill[2].x >= 20 and pill[2].y >= 30 and pill[3].y <= 30 + 49, 'pill inside the button')
+  local hidden = {}
+  for i = 1, firstIndex('Button') do
+    local c = mock.calls[i]
+    if c.name == 'PushStyleColor2' and c.args[2].w == 0 then hidden[c.args[1]] = true end
+  end
+  assert(hidden[ui_imgui.Col_Button] and hidden[ui_imgui.Col_ButtonHovered] and hidden[ui_imgui.Col_ButtonActive],
+    'button frame transparent in every state')
   eq(arc.toggle('On', p), false, 'next frame is unchanged')
   eq(p[0], true)
   balanced()
 end)
 
-case('pressing a toggle label leaves the pointer unchanged without a button click', function()
-  local p = ptr(false)
-  mock.script('IsItemClicked', true)
-  mock.script('InvisibleButton', false)
-  eq(arc.toggle('On', p), false, 'mouse-down reports no change')
-  eq(p[0], false, 'mouse-down leaves the pointer unchanged')
-  eq(arc.toggle('On', p), false, 'release outside the label reports no change')
-  eq(p[0], false)
-  balanced()
-end)
-
-case('checkbox change wins when the toggle label also fires', function()
-  local p = ptr(false)
-  mock.script('InvisibleButton', true)
-  mock.script('Checkbox', mock.flip)
-  eq(arc.toggle('On', p), true, 'both signals report one change')
-  eq(p[0], true, 'both signals flip the pointer once')
-  eq(mock.counts.InvisibleButton, 1, 'both controls were submitted')
-  balanced()
-end)
-
-case('toggle labels have stable IDs distinct from their checkboxes and other labels', function()
+case('toggle IDs are stable across frames and distinct per label', function()
   local function draw()
     window(function()
       arc.toggle('On', ptr(false))
@@ -337,22 +331,19 @@ case('toggle labels have stable IDs distinct from their checkboxes and other lab
     end)
   end
   draw()
-  local first = firstIndex('InvisibleButton')
-  assert(first, 'toggle label has its own button')
-  local second = firstIndex('InvisibleButton', first + 1)
-  local checkbox = firstIndex('Checkbox')
+  local first = firstIndex('Button')
   local id = mock.calls[first].args[1]
-  assert(id ~= mock.calls[checkbox].args[1], 'label and checkbox have distinct IDs')
-  assert(id ~= mock.calls[second].args[1], 'different labels have distinct IDs')
+  eq(id, '##On')
+  assert(id ~= mock.calls[firstIndex('Button', first + 1)].args[1], 'different labels have distinct IDs')
   balanced()
   mock.reset()
   draw()
-  eq(mock.calls[firstIndex('InvisibleButton')].args[1], id, 'label ID is stable across frames')
+  eq(mock.calls[firstIndex('Button')].args[1], id, 'ID is stable across frames')
   balanced()
 end)
 
-case('unwind: error inside a toggle label button', function()
-  mock.script('InvisibleButton', boom)
+case('unwind: error inside a toggle button', function()
+  mock.script('Button', boom)
   expectUnwind(function() arc.card('C', function() arc.toggle('On', ptr(false)) end) end)
 end)
 
@@ -376,7 +367,9 @@ case('slider puts the label and value above a full-width slim track', function()
   local p = ptr(-9.81)
   window(function() arc.slider('Gravity', p, -20, 20, 'x%.2f') end)
   local slider = firstIndex('SliderFloat')
-  eq(mock.calls[slider].args[5], '', 'slider frame shows no value text')
+  eq(mock.calls[slider].args[5], 'x%.2f', 'ImGui gets the format for its steps and rounding')
+  local textHidden = firstIndex('PushStyleColor2', 1, function(c) return c.args[1] == ui_imgui.Col_Text and c.args[2].w == 0 end)
+  assert(textHidden and textHidden < slider, 'no second value inside the track')
   local label = firstIndex('TextUnformatted', 1, function(c) return c.args[1] == 'Gravity' end)
   local value = firstIndex('TextUnformatted', 1, function(c) return c.args[1] == 'x-9.81' end)
   assert(label and value and label < value and value < slider, 'label, then value, then the track')
@@ -448,6 +441,115 @@ case('slider rounds the stored value to the format precision and clamps it', fun
   balanced()
 end)
 
+-- One keyboard/gamepad step of ImGui 1.92.8's slider (imgui_widgets.cpp:3175-3185 SliderBehaviorT, then
+-- RoundScalarWithFormatT): whole steps for a format without decimals over a range up to 100, else 1% of
+-- the range, rounded to the format.
+local function navStep(fmt, min, max)
+  return function(_, q, _, _, format)
+    local precision = format:gsub('%%%%', ''):match('%%[-+ #0]*%d*%.(%d+)[fFeEgG]')
+    precision = precision and tonumber(precision) or (format:gsub('%%%%', ''):find('%%[-+ #0]*%d*[fFeEgG]') and 6 or 3)
+    local range = max - min
+    local delta = (precision == 0 and range <= 100) and 1 or range / 100
+    local v = math.min(max, q[0] + delta)
+    local spec = format:gsub('%%%%', ''):match('%%[-+ #0]*%d*%.?%d*[eEfFgG]')
+    q[0] = spec and tonumber(spec:format(v)) or v
+    return true
+  end
+end
+
+case('slider keyboard and gamepad steps move short whole-number ranges one unit at a time', function()
+  for _, row in ipairs({
+    { 'Laps (loops only)', 1, 20, '%.0f', 1, 2 },
+    { 'Traffic', 0, 30, '%.0f', 0, 1 },
+    { 'Speed cap (km/h, 0 = none)', 0, 300, '%.0f', 0, 3 },
+    { 'Power', 0.25, 10, 'x%.2f', 1, 1.1 },
+    { 'Speed (% of posted limit)', 100, 300, '%.0f%%', 100, 102 },
+  }) do
+    local label, min, max, fmt, from, to = unpack(row)
+    local p = ptr(from)
+    mock.reset()
+    mock.script('SliderFloat', navStep(fmt, min, max))
+    eq(arc.slider(label, p, min, max, fmt), true, label .. ' changed')
+    eq(p[0], to, label .. ' one step')
+    balanced()
+  end
+end)
+
+-- Slider frames for text entry: hidden colors pushed before SliderFloat and whether the track was drawn.
+local function sliderFrame(script)
+  mock.reset()
+  if script then script() end
+  window(function() arc.slider('Laps', ptr(3), 1, 20, '%.0f') end)
+  balanced()
+  local slider = firstIndex('SliderFloat')
+  local cleared = {}
+  for i = 1, slider do
+    local c = mock.calls[i]
+    if c.name == 'PushStyleColor2' and c.args[2].w == 0 then cleared[c.args[1]] = true end
+  end
+  local value = firstIndex('TextUnformatted', 1, function(c) return c.args[1] == '3' end)
+  local track = firstIndex('ImDrawList_AddRectFilled', value)
+  return { text = not cleared[ui_imgui.Col_Text], frame = not cleared[ui_imgui.Col_FrameBg],
+    track = track ~= nil and track < slider }
+end
+
+local function hovered(mouse, nav)
+  return function(flags)
+    if flags and bit.band(flags, ui_imgui.HoveredFlags_NoNavOverride) ~= 0 then return mouse end
+    return mouse or nav
+  end
+end
+
+case('slider text entry shows legible digits on a themed field with no track behind them', function()
+  local idle = sliderFrame()
+  eq(idle.track, true, 'idle: track') eq(idle.text, false, 'idle: no in-track value') eq(idle.frame, false, 'idle: no frame')
+  -- Ctrl+click: the mouse was over the slider last frame.
+  sliderFrame(function() for _ = 1, 2 do mock.script('IsItemHovered', hovered(true)) end end)
+  local entry = sliderFrame(function()
+    mock.script('GetIO', { KeyCtrl = true })
+    mock.script('IsMouseClicked', true)
+    mock.script('IsItemActive', true)
+  end)
+  eq(entry.track, false, 'ctrl+click frame: no track') eq(entry.text, true, 'text visible') eq(entry.frame, true, 'field frame')
+  local held = sliderFrame(function() mock.script('IsItemActive', true) end)
+  eq(held.track, false, 'still typing: no track') eq(held.text, true, 'still typing: text')
+  local done = sliderFrame()
+  eq(done.track, false, 'the frame that confirms still draws the field')
+  local back = sliderFrame()
+  eq(back.track, true, 'after the entry ends the track is back') eq(back.text, false)
+  -- A plain click (no Ctrl) drags: the track stays.
+  sliderFrame(function() for _ = 1, 2 do mock.script('IsItemHovered', hovered(true)) end end)
+  local drag = sliderFrame(function() mock.script('IsMouseClicked', true) mock.script('IsItemActive', true) end)
+  eq(drag.track, true, 'drag keeps the track') eq(drag.text, false, 'drag hides the value text')
+  sliderFrame()
+  sliderFrame()
+end)
+
+case('slider text entry from Enter on the focused slider and from Tab shows the field', function()
+  sliderFrame(function() mock.script('IsItemFocused', true) end)
+  local enter = sliderFrame(function()
+    mock.press('Key_Enter')
+    mock.script('IsItemActive', true)
+  end)
+  eq(enter.track, false, 'Enter: field on the same frame') eq(enter.text, true)
+  sliderFrame()
+  sliderFrame()
+  -- Enter without nav focus on this slider goes elsewhere.
+  local other = sliderFrame(function() mock.press('Key_Enter') end)
+  eq(other.track, true, 'Enter for another item leaves the track')
+  -- Tab or a long gamepad press: active, then ImGui reports its text field through io.WantTextInput.
+  sliderFrame(function() mock.script('IsItemActive', true) end)
+  sliderFrame(function() mock.script('GetIO', { WantTextInput = true }) mock.script('IsItemActive', true) end)
+  local tab = sliderFrame(function() mock.script('IsItemActive', true) end)
+  eq(tab.track, false, 'picked up one frame later') eq(tab.text, true)
+  sliderFrame()
+  -- A text field elsewhere does not turn a slider that just became active into an entry.
+  sliderFrame()
+  sliderFrame(function() mock.script('GetIO', { WantTextInput = true }) mock.script('IsItemActive', true) end)
+  local fresh = sliderFrame(function() mock.script('IsItemActive', true) end)
+  eq(fresh.track, true, 'newly active slider keeps its track')
+end)
+
 case('input edits the caller buffer and fills the row, or drops below a wide label', function()
   local buf = ffi.new('char[16]')
   mock.script('InputText', function(id, b, size) eq(id, '##Filter') eq(size, 16) ffi.copy(b, 'etk') return true end)
@@ -470,7 +572,7 @@ case('row hides the ID suffix and keys the control by the full label', function(
     mock.reset()
     arc.toggle(label, ptr(false))
     eq(mock.calls[firstIndex('TextUnformatted')].args[1], 'Shown')
-    eq(mock.calls[firstIndex('Checkbox')].args[1], '##' .. label)
+    eq(mock.calls[firstIndex('Button')].args[1], '##' .. label)
   end
 end)
 
@@ -576,7 +678,29 @@ case('selectable returns clicked', function()
   eq(arc.selectable('a##1', false), false)
   mock.scriptLabel('Selectable1', 'b##2', true)
   eq(arc.selectable('b##2', true), true)
-  eq(mock.calls[2].args[2], true, 'selected flag passed')
+  local row = mock.calls[firstIndex('Selectable1', 1, function(c) return c.args[1] == 'b##2' end)]
+  eq(row.args[2], true, 'selected flag passed')
+  eq(row.args[4], nil, 'a label that fits keeps the plain one-line row')
+end)
+
+case('a long selectable label wraps inside its row and keeps its ID', function()
+  mock.region.x = 100
+  local label = 'Gavril D-Series - D10 Raptor Long Bed##d10' -- 35 shown characters, 245 px
+  mock.scriptLabel('Selectable1', label, true)
+  eq(arc.selectable(label, true), true, 'clicked')
+  local rowAt = firstIndex('Selectable1')
+  local row = mock.calls[rowAt]
+  eq(row.args[1], label, 'ID is the full label')
+  eq(row.args[2], true, 'selected')
+  eq(row.args[4].x, 0, 'fills the row') eq(row.args[4].y, 14 * 3, 'covers all three wrapped lines')
+  local hidden = firstIndex('PushStyleColor2', 1, function(c) return c.args[1] == ui_imgui.Col_Text and c.args[2].w == 0 end)
+  assert(hidden and hidden < rowAt and firstIndex('PopStyleColor', hidden) > rowAt, 'its own one-line text is hidden')
+  local text = firstIndex('TextUnformatted', rowAt)
+  eq(mock.calls[text].args[1], 'Gavril D-Series - D10 Raptor Long Bed', 'whole name drawn')
+  eq(mock.calls[firstIndex('PushTextWrapPos', rowAt)].args[1], 100, 'wrapped at the row edge')
+  local back = firstIndex('SetCursorScreenPos', rowAt)
+  assert(back and back < text, 'text drawn over the row it belongs to')
+  balanced()
 end)
 
 case('sidebar defaults to first item', function()
@@ -801,7 +925,7 @@ case('card has a text-colored title strip, a divider, and compact body rows', fu
   local body = firstIndex('PushStyleVar2', 1, function(c)
     return c.args[1] == ui_imgui.StyleVar_ItemSpacing and c.args[2].y == t.rowGap
   end)
-  assert(body and body < firstIndex('Checkbox'), 'body rows use the compact row gap')
+  assert(body and body < firstIndex('Button'), 'body rows use the compact row gap')
   local headerH = 22 + 2 * t.cardHeaderPadding
   local divider = firstIndex('ImDrawList_AddLine', 1, function(c) return c.args[2].y == headerH and c.args[3].y == headerH end)
   assert(divider, 'divider under the title strip')
@@ -809,7 +933,7 @@ case('card has a text-colored title strip, a divider, and compact body rows', fu
   balanced()
 end)
 
-case('toggle draws an accent switch over a hidden checkbox and wraps a long label', function()
+case('toggle draws an accent switch on its row button and wraps a long label', function()
   local t = arc.theme
   local function fills()
     local list = {}
@@ -820,11 +944,10 @@ case('toggle draws an accent switch over a hidden checkbox and wraps a long labe
   end
   arc.toggle('On', ptr(true))
   eq(fills()[1], t.colors.accent[1], 'on: accent pill')
-  local hidden = firstIndex('PushStyleColor2', 1, function(c) return c.args[1] == ui_imgui.Col_CheckMark end)
-  assert(hidden and hidden < firstIndex('Checkbox'), 'check mark hidden')
-  eq(mock.calls[hidden].args[2].w, 0, 'transparent')
-  -- The checkbox sits centered under the 32 px switch at the right edge.
-  eq(mock.calls[firstIndex('SetCursorPosX')].args[1], 400 - (32 + 22) / 2, 'checkbox under the switch')
+  mock.reset()
+  mock.script('IsItemHovered', true)
+  arc.toggle('On', ptr(true))
+  eq(fills()[1], t.colors.accentHover[1], 'hovered or focused: lighter pill')
   mock.reset()
   arc.toggle('Off', ptr(false))
   eq(fills()[1], t.colors.surfaceHover[1], 'off: neutral pill')
@@ -856,11 +979,65 @@ case('key binding row shows key caps and a fixed-width button, and stacks when n
   assert(accent and accent < firstIndex('Button'), 'capturing label in the accent color')
   balanced()
   mock.reset()
-  mock.region.x = 200
+  -- Caps 114 + gap 8 + button 118 = 240: fits 260 below the label, not beside it.
+  mock.region.x = 260
   arc.keybind('Autopilot stop / resume', 'ctrl shift f12', false, 'act')
-  eq(mock.calls[firstIndex('PushTextWrapPos')].args[1], 200, 'stacked label uses the row')
-  eq(mock.counts.SameLine, 1, 'controls on their own line')
+  eq(mock.calls[firstIndex('PushTextWrapPos')].args[1], 260, 'stacked label uses the row')
+  eq(mock.counts.SameLine, 1, 'caps and button share the line below the label')
   balanced()
+end)
+
+-- Draws one key row in a `width` region and returns the cap rects (x offset by the caps block position), the
+-- button's x and width, and whether the button shares the caps line.
+local function keyRow(width, control)
+  mock.reset()
+  mock.region.x = width
+  arc.keybind('Toggle menu', control, true, 'act')
+  balanced()
+  local blockX, caps = nil, {}
+  local dummy = firstIndex('Dummy')
+  for i = dummy - 1, 1, -1 do
+    if mock.calls[i].name == 'SetCursorPosX' then blockX = mock.calls[i].args[1] break end
+  end
+  for _, c in ipairs(mock.calls) do
+    if c.name == 'ImDrawList_AddRect' then
+      caps[#caps + 1] = { x1 = blockX + c.args[2].x, x2 = blockX + c.args[3].x, y = c.args[2].y }
+    end
+  end
+  local buttonAt = firstIndex('Button')
+  local before
+  for i = buttonAt - 1, dummy, -1 do
+    local name = mock.calls[i].name
+    if name == 'SameLine' or name == 'SetCursorPosX' then before = mock.calls[i] break end
+  end
+  local buttonX = before.name == 'SetCursorPosX' and before.args[1] or nil
+  return caps, buttonX, mock.calls[buttonAt].args[2].x, before.name == 'SameLine', mock.calls[dummy].args[1]
+end
+
+case('a long chord wraps its caps and moves the button below them instead of clipping', function()
+  local chord = 'ctrl alt shift numpaddecimal' -- caps 36 + 29 + 43 + 99 and 3 gaps: 216 px
+  -- One line fits: caps 216 + gap 8 + button 118 = 342.
+  local caps, _, _, sameLine = keyRow(360, chord)
+  eq(#caps, 4) eq(sameLine, true, 'button beside the caps when both fit')
+  for _, width in ipairs({ 276, 240, 150, 110 }) do
+    local buttonX, buttonW, size
+    caps, buttonX, buttonW, sameLine, size = keyRow(width, chord)
+    eq(#caps, 4, width .. ': every cap drawn')
+    eq(sameLine, false, width .. ': button on its own line')
+    assert(buttonX and buttonX >= 0 and buttonX + buttonW <= width, width .. ': button inside the row')
+    eq(buttonX + buttonW, width, width .. ': button right-aligned')
+    local rows = {}
+    for _, cap in ipairs(caps) do
+      assert(cap.x1 >= 0 and cap.x2 <= width, string.format('%d: cap %d..%d outside the row', width, cap.x1, cap.x2))
+      rows[cap.y] = true
+    end
+    local n = 0 for _ in pairs(rows) do n = n + 1 end
+    eq(size.y, n * 22, width .. ': the caps block reserves every row')
+  end
+  caps = keyRow(150, chord)
+  eq(caps[4].y > caps[1].y, true, '150: the wide cap wraps to a second row')
+  caps = keyRow(240, chord)
+  eq(caps[4].y, caps[1].y, '240: caps on one row, button below')
 end)
 
 case('sidebar rows are inset by the theme padding', function()
