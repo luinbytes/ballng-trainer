@@ -53,6 +53,14 @@ local function drawnPage()
   return header and mock.calls[header].args[1]
 end
 
+local function expectContentAtTop()
+  eq(mock.counts.SetNextWindowScroll, 1, 'one scroll reset')
+  local reset = firstIndex('SetNextWindowScroll')
+  local inner = firstIndex('BeginChild1', 1, function(c) return c.args[1] == '##arc_content_inner' end)
+  eq(firstIndex('BeginChild1', reset + 1), inner, 'reset applies to the scrolling child')
+  eq(mock.calls[reset].args[1].y, 0, 'start at the top')
+end
+
 local function cardTitles()
   local titles = {}
   for _, c in ipairs(mock.calls) do if c.name == 'TextColored' then titles[#titles + 1] = c.args[3] end end
@@ -182,16 +190,47 @@ case('page selection persists across frames and across close and open', function
   menu.toggle()
   frame(menu)
   eq(drawnPage(), 'Spawn', 'after reopening')
+  expectContentAtTop()
 end)
 
-case('closing the window with its close button keeps it closed', function()
+case('page entry resets scroll on the first frame and ordinary frames preserve scroll', function()
   local menu = openMenu()
+  frame(menu)
+  expectContentAtTop()
+  local shown = 'Car'
+  for _, nextPage in ipairs({ 'Drive', 'Keys', 'Drive', 'Car' }) do
+    mock.reset()
+    frame(menu, nextPage)
+    eq(drawnPage(), shown, 'click frame still shows the old page')
+    eq(mock.counts.SetNextWindowScroll, nil, 'preserve scroll on the old page')
+    mock.reset()
+    frame(menu)
+    eq(drawnPage(), nextPage, 'new page')
+    expectContentAtTop()
+    shown = nextPage
+  end
+  mock.reset()
+  frame(menu, 'Car')
+  mock.reset()
+  frame(menu)
+  eq(mock.counts.SetNextWindowScroll, nil, 'clicking the current page preserves scroll')
+  balanced()
+end)
+
+case('the close button keeps the window closed until it reopens at the top of the current page', function()
+  local menu = openMenu('Keys')
+  frame(menu)
+  mock.reset()
   mock.script('Begin', function(_, open) open[0] = false return true end)
   frame(menu)
   balanced()
   mock.reset()
   frame(menu)
   eq(mock.counts.Begin, nil, 'Begin calls after closing')
+  menu.toggle()
+  frame(menu)
+  eq(drawnPage(), 'Keys', 'after reopening')
+  expectContentAtTop()
 end)
 
 case('closed menu draws nothing', function()
@@ -543,16 +582,22 @@ case('invisible hides every mesh of the player vehicle and switching restores th
   eq(game.player.alpha, 0, 'new vehicle hidden')
 end)
 
-case('follow target engages the AI with the picked vehicle and watches for takeover', function()
+case('follow target keeps its selected vehicle and ImGui ID as the name and distance change', function()
   local menu = openMenu('Drive')
-  game.addVehicle(2)
+  local target = game.addVehicle(2)
   mock.scriptLabel('Button', 'Follow target', true)
   frame(menu, 'Drive')
   eq(#game.player.queued, 0, 'nothing sent without a target')
-  mock.scriptLabel('Selectable1', 'Gavril D-Series - D10  0 m##target2', true)
+  mock.scriptLabel('Selectable1', 'Gavril D-Series - D10  0 m###target2', true)
   frame(menu, 'Drive')
+  target.partConfig = 'vehicles/pickup/d15.pc'
+  target.pos = vec3(25, 0, 0)
+  mock.reset()
   mock.scriptLabel('Button', 'Follow target', true)
   frame(menu, 'Drive')
+  local row = firstIndex('Selectable1', 1, function(c) return c.args[1] == 'Gavril D-Series - D15  25 m###target2' end)
+  assert(row, 'updated label keeps the vehicle ID suffix')
+  eq(mock.calls[row].args[2], true, 'vehicle remains selected')
   local cmd = game.player.queued[#game.player.queued]
   assert(cmd:find('ai.setMode("follow") ai.setTargetObjectID(2)', 1, true), cmd)
   assert(cmd:find('watchTakeover(true)', 1, true), cmd)
@@ -638,7 +683,7 @@ case('every Drive page control calls its handler', function()
   local other = game.addVehicle(2)
   frame(menu)
   balanced()
-  mock.scriptLabel('Selectable1', 'Gavril D-Series - D10  0 m##target2', true)
+  mock.scriptLabel('Selectable1', 'Gavril D-Series - D10  0 m###target2', true)
   frame(menu)
   local buttons = {
     { 'Follow target', 'ai.setMode("follow") ai.setTargetObjectID(2)' },
@@ -1311,6 +1356,7 @@ case('the sidebar collapses to icons, keeps the state across close and open, and
   frame(menu)
   eq(sidebarWidth(), 44, 'collapsed width')
   eq(sidebarLabels(), '', 'no labels collapsed')
+  eq(mock.counts.SetNextWindowScroll, nil, 'collapsing the sidebar preserves scroll')
   eq(mock.counts.ImDrawList_AddCircleFilled > 0, true, 'icons drawn')
   balanced()
   menu.toggle()

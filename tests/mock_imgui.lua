@@ -81,7 +81,7 @@ local functions = {
   'BeginTooltip', 'EndTooltip', 'IsItemHovered', 'GetItemRectMin', 'GetMainViewport', 'GetFontSize',
   'PushStyleColor2', 'PopStyleColor', 'PushStyleVar1', 'PushStyleVar2', 'PopStyleVar',
   'PushID1', 'PopID', 'PushTextWrapPos', 'PopTextWrapPos',
-  'SetNextWindowSize', 'SetNextWindowSizeConstraints', 'SetNextItemWidth', 'SameLine', 'Spacing', 'Dummy',
+  'SetNextWindowSize', 'SetNextWindowSizeConstraints', 'SetNextWindowScroll', 'SetNextItemWidth', 'SameLine', 'Spacing', 'Dummy',
   'Separator', 'Indent', 'Unindent', 'AlignTextToFramePadding', 'TextColored', 'TextUnformatted',
   'Button', 'InvisibleButton', 'Checkbox', 'SliderFloat', 'Selectable1', 'InputText', 'IsItemClicked',
   'IsItemDeactivatedAfterEdit', 'IsItemActive', 'IsItemFocused', 'IsMouseClicked',
