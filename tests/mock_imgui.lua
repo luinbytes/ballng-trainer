@@ -16,7 +16,7 @@
 --       Like mock.script, but only for the next call whose first argument equals `label`.
 --   mock.flip(label, ptr)   -- ready-made script function: flips ptr[0], returns true (changed)
 --   mock.setTo(v)           -- ready-made script function: sets ptr[0] = v, returns true
---   mock.region            -- {x, y} that GetContentRegionAvail returns (400 x 300 after reset); set it
+--   mock.region             -- {x, y} that GetContentRegionAvail returns (400 x 300 after reset); set it
 --                           -- to draw at another width.
 --   mock.press(keyName, modifiers)
 --       Makes IsKeyPressed(ui_imgui[keyName]) return true until mock.reset(); `modifiers` is an
@@ -53,7 +53,12 @@ local defaults = {
   GetMainViewport = function() return { Size = vec2(1920, 1080) } end,
   GetFontSize = 14,
   GetContentRegionAvail = function() return vec2(mock.region.x, mock.region.y) end,
-  CalcTextSize = function(s) return vec2(#s * 7, 14) end,
+  -- 7 px per character; with a wrap width, as many 14 px lines as the width needs.
+  CalcTextSize = function(s, _, _, wrap)
+    local w = #s * 7
+    if wrap and wrap > 0 and w > wrap then return vec2(wrap, 14 * math.ceil(w / wrap)) end
+    return vec2(w, 14)
+  end,
   GetCursorPosX = 0, GetCursorPosY = 0, GetFrameHeight = 22, GetTextLineHeight = 14,
   GetWindowDrawList = function() return {} end,
   GetBackgroundDrawList1 = function() return {} end,
@@ -79,7 +84,7 @@ local functions = {
   'SetNextWindowSize', 'SetNextWindowSizeConstraints', 'SetNextItemWidth', 'SameLine', 'Spacing', 'Dummy',
   'Separator', 'Indent', 'Unindent', 'AlignTextToFramePadding', 'TextColored', 'TextUnformatted',
   'Button', 'InvisibleButton', 'Checkbox', 'SliderFloat', 'Selectable1', 'InputText', 'IsItemClicked',
-  'IsItemDeactivatedAfterEdit', 'IsItemActive',
+  'IsItemDeactivatedAfterEdit', 'IsItemActive', 'IsItemFocused', 'IsMouseClicked',
   'IsKeyPressed', 'GetIO',
   'GetCursorPosX', 'GetCursorPosY', 'SetCursorPos', 'SetCursorPosY', 'GetCursorScreenPos', 'GetItemRectMax',
   'SetCursorScreenPos', 'GetItemRectSize', 'SetCursorPosX', 'GetMousePos', 'SetNextWindowPos',
@@ -104,7 +109,7 @@ local enums = {
   'StyleVar_WindowBorderSize', 'StyleVar_ChildBorderSize', 'StyleVar_FrameBorderSize',
   'StyleVar_WindowPadding', 'StyleVar_FramePadding', 'StyleVar_ItemSpacing', 'StyleVar_ScrollbarSize',
   'StyleVar_GrabMinSize',
-  'Cond_FirstUseEver',
+  'Cond_FirstUseEver', 'MouseButton_Left',
 }
 for code = string.byte('A'), string.byte('Z') do enums[#enums + 1] = 'Key_' .. string.char(code) end
 for digit = 0, 9 do
@@ -115,7 +120,7 @@ for number = 1, 12 do enums[#enums + 1] = 'Key_F' .. number end
 for _, name in ipairs({ 'PageUp', 'PageDown', 'Home', 'End', 'Insert', 'Delete', 'UpArrow', 'DownArrow',
   'LeftArrow', 'RightArrow', 'Space', 'Tab', 'Backspace', 'Enter', 'Escape', 'Comma', 'Period', 'Slash',
   'GraveAccent', 'LeftBracket', 'RightBracket', 'KeypadAdd', 'KeypadSubtract', 'KeypadDivide',
-  'KeypadDecimal' }) do
+  'KeypadDecimal', 'KeypadEnter' }) do
   enums[#enums + 1] = 'Key_' .. name
 end
 

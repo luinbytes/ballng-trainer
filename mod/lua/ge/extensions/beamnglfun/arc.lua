@@ -532,8 +532,10 @@ local function label(text, x0, width)
   wrapped(text, x0 + math.max(1, width))
 end
 
--- Arc switch: a checkbox for input (mouse, keyboard, gamepad) with its frame hidden, the whole label as a
--- second hit box, and a pill drawn over the checkbox. Returns changed.
+-- Arc switch: one transparent button over the whole row (label, gap, and switch) takes mouse, keyboard
+-- and gamepad input and draws ImGui's own focus frame; the pill is painted over it. Returns changed.
+-- A hidden Checkbox would not do: its square is narrower than the pill and, checked, paints
+-- Col_CheckboxSelectedBg, which the game binding does not export.
 function arc.toggle(text, ptr)
   local t = arc.theme
   local c = t.colors
@@ -542,41 +544,22 @@ function arc.toggle(text, ptr)
   local frameH = im.GetFrameHeight()
   local switchH = math.floor(im.GetFontSize() * 1.25 + 0.5)
   local switchW = math.floor(switchH * 1.8 + 0.5)
-  local labelW = math.max(1, avail - switchW - t.itemGap)
-  local id = '##' .. text
   local top = im.GetCursorScreenPos().y
-  label(shown(text), x0, labelW)
-  local labelClicked, hovered = false, false
-  local size = im.GetItemRectSize()
-  if size.x > 0 and size.y > 0 then
-    -- Keep the text and switch on the same layout line while overlaying the hit box. The text rect
-    -- starts below the row top by the frame padding, the hit box at the row top.
-    local textMin = im.GetItemRectMin()
-    im.SameLine(0, 0)
-    im.SetCursorScreenPos(P(textMin.x, top))
-    im.PushID1('arc_toggle_labels')
-    opened(popID)
-    labelClicked = im.InvisibleButton(id .. ':label', P(labelW, math.max(textMin.y + size.y - top, frameH)))
-    hovered = im.IsItemHovered()
-    im.PopID()
-    closed()
-  end
+  label(shown(text), x0, math.max(1, avail - switchW - t.itemGap))
+  -- The text rect starts below the row top by the frame padding; the button covers it from the row top.
+  local textMin, size = im.GetItemRectMin(), im.GetItemRectSize()
   im.SameLine(0, 0)
-  im.SetCursorPosX(x0 + avail - (switchW + frameH) / 2)
-  pushColor(im.Col_FrameBg, c.clear)
-  pushColor(im.Col_FrameBgHovered, c.clear)
-  pushColor(im.Col_FrameBgActive, c.clear)
-  pushColor(im.Col_CheckMark, c.clear)
-  local changed = im.Checkbox(id, ptr) and true or false
-  popColors(4)
-  hovered = hovered or im.IsItemHovered()
-  if labelClicked and not changed then
-    ptr[0] = not ptr[0]
-    changed = true
-  end
-  local box = im.GetItemRectMin()
-  local cx, cy = box.x + frameH / 2, box.y + frameH / 2
-  local x1, x2 = cx - switchW / 2, cx + switchW / 2
+  im.SetCursorScreenPos(P(textMin.x, top))
+  pushColor(im.Col_Button, c.clear)
+  pushColor(im.Col_ButtonHovered, c.clear)
+  pushColor(im.Col_ButtonActive, c.clear)
+  local changed = im.Button('##' .. text, P(math.max(1, avail), math.max(frameH, textMin.y + size.y - top))) and true or false
+  popColors(3)
+  if changed then ptr[0] = not ptr[0] end
+  local hovered = im.IsItemHovered()
+  local row = im.GetItemRectMin()
+  local x2 = row.x + avail
+  local x1, cy = x2 - switchW, row.y + frameH / 2
   local on = ptr[0] and true or false
   local fill = on and (hovered and c.accentHover or c.accent) or (hovered and c.border or c.surfaceHover)
   local dl = im.GetWindowDrawList()
@@ -593,13 +576,20 @@ local function roundToFormat(fmt, v)
   return spec and tonumber(spec:format(v)) or v
 end
 
--- Whether each slider was hovered or held last frame, so the grab draws highlighted before the widget.
-local hotSliders = {}
+-- Per slider ID, last frame: hot (hovered, nav-focused or held), hovered by the mouse, nav-focused, active,
+-- and editing (ImGui's Ctrl+click / Enter text entry replaced the slider).
+local sliders = {}
+
+-- Colors cleared over the slider: everything while the track shows, only the grab during text entry.
+-- Built on first use (ui_imgui enums only exist at call time).
+local sliderHidden, editorHidden
 
 -- Labeled slider: the label left and the formatted value right above a full-width slim track.
 -- Returns changed (value moved this frame) and released (edit finished this frame). The ImGui slider
--- under the track keeps drag, keyboard, and ctrl+click text entry; its frame and grab are hidden and its
--- empty format hides the text, so arc rounds to fmt and clamps.
+-- under the track gets `fmt`, so keyboard and gamepad steps follow its precision (whole steps for a
+-- %.0f range up to 100); its frame, grab and value text are transparent while the track shows.
+-- During text entry the track is not drawn and the field keeps its themed frame and text, so the
+-- typed digits stay legible. arc rounds typed values to fmt and clamps them.
 function arc.slider(text, ptr, min, max, fmt)
   fmt = fmt or '%.2f'
   local t = arc.theme
@@ -617,34 +607,53 @@ function arc.slider(text, ptr, min, max, fmt)
   popColor()
   closed()
 
+  local last = sliders[id]
+  if not last then last = {} sliders[id] = last end
+  -- Text entry starts on Ctrl+click over the slider or Enter on the focused slider; ImGui draws the field
+  -- in the same call, so this frame must already show it. Other ways in (Tab, a long gamepad press) are
+  -- picked up after one frame through io.WantTextInput.
+  local io = im.GetIO()
+  local entering = (last.hovered and io.KeyCtrl and im.IsMouseClicked(im.MouseButton_Left))
+    or (last.focused and (im.IsKeyPressed(im.Key_Enter, false) or im.IsKeyPressed(im.Key_KeypadEnter, false)))
+  local editing = (last.editing or entering) and true or false
   pushVar(im.StyleVar_FramePadding, { t.framePadding[1], 1 })
   pushVar(im.StyleVar_GrabMinSize, t.grabSize)
-  for _, index in ipairs({ im.Col_FrameBg, im.Col_FrameBgHovered, im.Col_FrameBgActive,
-    im.Col_SliderGrab, im.Col_SliderGrabActive }) do
-    pushColor(index, c.clear)
+  if not sliderHidden then
+    editorHidden = { im.Col_SliderGrab, im.Col_SliderGrabActive }
+    sliderHidden = { im.Col_FrameBg, im.Col_FrameBgHovered, im.Col_FrameBgActive, im.Col_SliderGrab,
+      im.Col_SliderGrabActive, im.Col_Text }
   end
+  local hidden = editing and editorHidden or sliderHidden
+  for _, index in ipairs(hidden) do pushColor(index, c.clear) end
   local origin = im.GetCursorScreenPos()
   local width = math.max(1, avail)
-  local h = im.GetFrameHeight()
-  -- ImGui keeps 2 px of grab padding and centers the grab on the usable length.
-  local x1, x2 = origin.x + 2 + t.grabSize / 2, origin.x + width - 2 - t.grabSize / 2
-  local span = max - min
-  local frac = span > 0 and clamp((ptr[0] - min) / span, 0, 1) or 0
-  local gx, cy = x1 + frac * math.max(0, x2 - x1), origin.y + h / 2
-  local half = t.trackHeight / 2
-  local hot = hotSliders[id]
-  local dl = im.GetWindowDrawList()
-  im.ImDrawList_AddRectFilled(dl, P(x1, cy - half), P(x2, cy + half), u32(c.border), half)
-  im.ImDrawList_AddRectFilled(dl, P(x1, cy - half), P(gx, cy + half), u32(c.accent), half)
-  im.ImDrawList_AddCircleFilled(dl, P(gx, cy), t.grabSize / 2, u32(hot and c.accentHover or c.accent), 0)
-  im.ImDrawList_AddCircleFilled(dl, P(gx, cy), t.grabSize / 5, u32(c.text), 0)
+  if not editing then
+    local h = im.GetFrameHeight()
+    -- ImGui keeps 2 px of grab padding and centers the grab on the usable length.
+    local x1, x2 = origin.x + 2 + t.grabSize / 2, origin.x + width - 2 - t.grabSize / 2
+    local span = max - min
+    local frac = span > 0 and clamp((ptr[0] - min) / span, 0, 1) or 0
+    local gx, cy = x1 + frac * math.max(0, x2 - x1), origin.y + h / 2
+    local half = t.trackHeight / 2
+    local dl = im.GetWindowDrawList()
+    im.ImDrawList_AddRectFilled(dl, P(x1, cy - half), P(x2, cy + half), u32(c.border), half)
+    im.ImDrawList_AddRectFilled(dl, P(x1, cy - half), P(gx, cy + half), u32(c.accent), half)
+    im.ImDrawList_AddCircleFilled(dl, P(gx, cy), t.grabSize / 2, u32(last.hot and c.accentHover or c.accent), 0)
+    im.ImDrawList_AddCircleFilled(dl, P(gx, cy), t.grabSize / 5, u32(c.text), 0)
+  end
 
   im.SetNextItemWidth(width)
-  local changed = im.SliderFloat(id, ptr, min, max, '') and true or false
+  local changed = im.SliderFloat(id, ptr, min, max, fmt) and true or false
   if changed then ptr[0] = math.min(max, math.max(min, roundToFormat(fmt, ptr[0]))) end
   local released = im.IsItemDeactivatedAfterEdit() and true or false
-  hotSliders[id] = (im.IsItemActive() or im.IsItemHovered()) and true or false
-  popColors(5)
+  local active = im.IsItemActive() and true or false
+  last.hot = active or im.IsItemHovered() and true or false
+  last.hovered = im.IsItemHovered(im.HoveredFlags_NoNavOverride) and true or false
+  last.focused = im.IsItemFocused() and true or false
+  -- WantTextInput reports last frame's text field; only a slider already active then can own it.
+  last.editing = active and (editing or (last.active and io.WantTextInput)) and true or false
+  last.active = active
+  popColors(#hidden)
   popVars(2)
   return changed, released
 end
@@ -716,54 +725,66 @@ function arc.text(str, muted)
   if muted then popColor() closed() end
 end
 
--- Key caps for a BeamNG control name ('ctrl shift f1'), or a muted 'unbound'. Returns the width.
-local function keyCaps(control, x, y, h, dl, measureOnly)
+-- Key caps for a BeamNG control name ('ctrl shift f1'), or a muted 'unbound', flowing into rows no wider
+-- than maxW (a cap wider than maxW gets a row of its own). Rows are `h` apart. Returns the width of the
+-- widest row and the total height. Draws at (x, y) when `dl` is given, else only measures.
+local function keyCaps(control, x, y, h, maxW, dl)
   local t = arc.theme
   if not control then
-    if not measureOnly then
+    if dl then
       im.ImDrawList_AddText1(dl, P(x, y + (h - im.GetTextLineHeight()) / 2), u32(t.colors.muted), 'unbound')
     end
-    return textWidth('unbound')
+    return textWidth('unbound'), h
   end
   local capH = im.GetFontSize() + 4
-  local w = 0
+  local rowW, widest, top = 0, 0, y
   for part in control:gmatch('%S+') do
     local name = part:sub(1, 1):upper() .. part:sub(2)
     local capW = math.max(textWidth(name) + 8, capH)
-    if not measureOnly then
-      local cx, top = x + w, y + (h - capH) / 2
-      im.ImDrawList_AddRectFilled(dl, P(cx, top), P(cx + capW, top + capH), u32(t.colors.overlayIdle), 4)
-      im.ImDrawList_AddRect(dl, P(cx, top), P(cx + capW, top + capH), u32(t.colors.border), 4)
-      im.ImDrawList_AddText1(dl, P(cx + (capW - textWidth(name)) / 2, top + (capH - im.GetTextLineHeight()) / 2),
+    if rowW > 0 and rowW + t.keyGap + capW > maxW then
+      rowW, top = 0, top + h
+    end
+    local cx = x + rowW + (rowW > 0 and t.keyGap or 0)
+    if dl then
+      local capTop = top + (h - capH) / 2
+      im.ImDrawList_AddRectFilled(dl, P(cx, capTop), P(cx + capW, capTop + capH), u32(t.colors.overlayIdle), 4)
+      im.ImDrawList_AddRect(dl, P(cx, capTop), P(cx + capW, capTop + capH), u32(t.colors.border), 4)
+      im.ImDrawList_AddText1(dl, P(cx + (capW - textWidth(name)) / 2, capTop + (capH - im.GetTextLineHeight()) / 2),
         u32(t.colors.text), name)
     end
-    w = w + capW + t.keyGap
+    rowW = cx + capW - x
+    widest = math.max(widest, rowW)
   end
-  return math.max(0, w - t.keyGap)
+  return widest, top - y + h
 end
 
 local KEY_IDLE, KEY_CAPTURING = 'Change', 'Press a key...'
 
 -- Key binding row: the action label left, its key caps and a Change button right. The button reads
 -- 'Press a key...' in the accent color while `capturing`; its ID is '###' .. id either way. The controls
--- move below a label narrower than theme.labelMin. Returns true when the button is clicked.
+-- move below a label narrower than theme.labelMin; when caps and button do not fit one line, the caps
+-- wrap and the button goes on the line below them, right-aligned. Returns true when the button is clicked.
 function arc.keybind(text, control, capturing, id)
   local t = arc.theme
   local x0 = im.GetCursorPosX()
   local avail = arc.availWidth()
   local frameH = im.GetFrameHeight()
   local buttonW = math.max(buttonWidth(KEY_IDLE), buttonWidth(KEY_CAPTURING))
-  local capsW = keyCaps(control, 0, 0, frameH, nil, true)
+  local capsW = keyCaps(control, 0, 0, frameH, math.huge)
   local controlsW = capsW + t.itemGap + buttonW
   local labelW = avail - controlsW - t.itemGap
   local stacked = labelW < t.labelMin
+  local split = controlsW > avail
   label(text, x0, stacked and avail or labelW)
   if not stacked then im.SameLine(0, 0) end
-  im.SetCursorPosX(x0 + math.max(0, avail - controlsW))
+  local capsH
+  capsW, capsH = keyCaps(control, 0, 0, frameH, avail)
+  im.SetCursorPosX(x0 + math.max(0, avail - (split and capsW or controlsW)))
   local origin = im.GetCursorScreenPos()
-  im.Dummy(P(math.max(1, capsW), frameH))
-  keyCaps(control, origin.x, origin.y, frameH, im.GetWindowDrawList())
-  im.SameLine(0, t.itemGap)
+  im.Dummy(P(math.max(1, capsW), capsH))
+  keyCaps(control, origin.x, origin.y, frameH, avail, im.GetWindowDrawList())
+  buttonW = math.max(1, math.min(buttonW, avail))
+  if split then im.SetCursorPosX(x0 + avail - buttonW) else im.SameLine(0, t.itemGap) end
   if capturing then pushColor(im.Col_Text, t.colors.accent) end
   local clicked = im.Button((capturing and KEY_CAPTURING or KEY_IDLE) .. '###' .. id, P(buttonW, 0))
   if capturing then popColor() closed() end
@@ -790,9 +811,22 @@ function arc.list(id, width, height, bodyFn)
   popVars(2)
 end
 
--- One row of an arc.list; returns true when clicked.
+-- One row of an arc.list; returns true when clicked. A label wider than the row wraps: the selectable
+-- keeps the full label as its ID, covers the whole wrapped text, and its own one-line text is hidden
+-- under the wrapped copy drawn on top.
 function arc.selectable(text, selected)
-  return im.Selectable1(text, selected) and true or false
+  local x0 = im.GetCursorPosX()
+  local avail = arc.availWidth()
+  local labelText = shown(text)
+  if textWidth(labelText) <= avail then return im.Selectable1(text, selected) and true or false end
+  local origin = im.GetCursorScreenPos()
+  pushColor(im.Col_Text, arc.theme.colors.clear)
+  local clicked = im.Selectable1(text, selected, 0, P(0, im.CalcTextSize(labelText, nil, false, avail).y))
+  popColor()
+  closed()
+  im.SetCursorScreenPos(origin)
+  wrapped(labelText, x0 + avail)
+  return clicked and true or false
 end
 
 return arc
