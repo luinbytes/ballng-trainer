@@ -84,7 +84,7 @@ local functions = {
   'SetNextWindowSize', 'SetNextWindowSizeConstraints', 'SetNextWindowScroll', 'SetNextItemWidth', 'SameLine', 'Spacing', 'Dummy',
   'Separator', 'Indent', 'Unindent', 'AlignTextToFramePadding', 'TextColored', 'TextUnformatted',
   'Button', 'InvisibleButton', 'Checkbox', 'SliderFloat', 'Selectable1', 'InputText', 'IsItemClicked',
-  'IsItemDeactivatedAfterEdit', 'IsItemActive', 'IsItemFocused', 'IsMouseClicked',
+  'IsItemDeactivatedAfterEdit', 'IsItemActive', 'IsItemFocused', 'IsMouseClicked', 'IsMouseHoveringRect', 'IsWindowHovered',
   'IsKeyPressed', 'GetIO',
   'GetCursorPosX', 'GetCursorPosY', 'SetCursorPos', 'SetCursorPosY', 'GetCursorScreenPos', 'GetItemRectMax',
   'SetCursorScreenPos', 'GetItemRectSize', 'SetCursorPosX', 'GetMousePos', 'SetNextWindowPos',

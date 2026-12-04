@@ -578,7 +578,7 @@ local function roundToFormat(fmt, v)
   return spec and tonumber(spec:format(v)) or v
 end
 
--- Per slider ID, last frame: hot (hovered, nav-focused or held), hovered by the mouse, nav-focused, active,
+-- Per slider ID, last frame: hot (hovered, nav-focused or held), nav-focused, active,
 -- and editing (ImGui's Ctrl+click / Enter text entry replaced the slider).
 local sliders = {}
 
@@ -615,10 +615,14 @@ function arc.slider(text, ptr, min, max, fmt)
   -- in the same call, so this frame must already show it. Other ways in (Tab, a long gamepad press) are
   -- picked up after one frame through io.WantTextInput.
   local io = im.GetIO()
-  local entering = (last.hovered and io.KeyCtrl and im.IsMouseClicked(im.MouseButton_Left))
+  pushVar(im.StyleVar_FramePadding, { t.framePadding[1], 1 })
+  local origin = im.GetCursorScreenPos()
+  local width = math.max(1, avail)
+  local h = im.GetFrameHeight()
+  local entering = (io.KeyCtrl and im.IsMouseClicked(im.MouseButton_Left) and im.IsWindowHovered()
+    and im.IsMouseHoveringRect(origin, P(origin.x + width, origin.y + h), true))
     or (last.focused and (im.IsKeyPressed(im.Key_Enter, false) or im.IsKeyPressed(im.Key_KeypadEnter, false)))
   local editing = (last.editing or entering) and true or false
-  pushVar(im.StyleVar_FramePadding, { t.framePadding[1], 1 })
   pushVar(im.StyleVar_GrabMinSize, t.grabSize)
   if not sliderHidden then
     editorHidden = { im.Col_SliderGrab, im.Col_SliderGrabActive }
@@ -627,10 +631,7 @@ function arc.slider(text, ptr, min, max, fmt)
   end
   local hidden = editing and editorHidden or sliderHidden
   for _, index in ipairs(hidden) do pushColor(index, c.clear) end
-  local origin = im.GetCursorScreenPos()
-  local width = math.max(1, avail)
   if not editing then
-    local h = im.GetFrameHeight()
     -- ImGui keeps 2 px of grab padding and centers the grab on the usable length.
     local x1, x2 = origin.x + 2 + t.grabSize / 2, origin.x + width - 2 - t.grabSize / 2
     local span = max - min
@@ -650,7 +651,6 @@ function arc.slider(text, ptr, min, max, fmt)
   local released = im.IsItemDeactivatedAfterEdit() and true or false
   local active = im.IsItemActive() and true or false
   last.hot = active or im.IsItemHovered() and true or false
-  last.hovered = im.IsItemHovered(im.HoveredFlags_NoNavOverride) and true or false
   last.focused = im.IsItemFocused() and true or false
   -- WantTextInput reports last frame's text field; only a slider already active then can own it.
   last.editing = active and (editing or (last.active and io.WantTextInput)) and true or false

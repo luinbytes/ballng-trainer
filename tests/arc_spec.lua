@@ -493,21 +493,15 @@ local function sliderFrame(script)
     track = track ~= nil and track < slider }
 end
 
-local function hovered(mouse, nav)
-  return function(flags)
-    if flags and bit.band(flags, ui_imgui.HoveredFlags_NoNavOverride) ~= 0 then return mouse end
-    return mouse or nav
-  end
-end
-
 case('slider text entry shows legible digits on a themed field with no track behind them', function()
   local idle = sliderFrame()
   eq(idle.track, true, 'idle: track') eq(idle.text, false, 'idle: no in-track value') eq(idle.frame, false, 'idle: no frame')
-  -- Ctrl+click: the mouse was over the slider last frame.
-  sliderFrame(function() for _ = 1, 2 do mock.script('IsItemHovered', hovered(true)) end end)
+  -- The mouse enters the slider and Ctrl+clicks in the same frame.
   local entry = sliderFrame(function()
     mock.script('GetIO', { KeyCtrl = true })
     mock.script('IsMouseClicked', true)
+    mock.script('IsWindowHovered', true)
+    mock.script('IsMouseHoveringRect', true)
     mock.script('IsItemActive', true)
   end)
   eq(entry.track, false, 'ctrl+click frame: no track') eq(entry.text, true, 'text visible') eq(entry.frame, true, 'field frame')
@@ -518,7 +512,6 @@ case('slider text entry shows legible digits on a themed field with no track beh
   local back = sliderFrame()
   eq(back.track, true, 'after the entry ends the track is back') eq(back.text, false)
   -- A plain click (no Ctrl) drags: the track stays.
-  sliderFrame(function() for _ = 1, 2 do mock.script('IsItemHovered', hovered(true)) end end)
   local drag = sliderFrame(function() mock.script('IsMouseClicked', true) mock.script('IsItemActive', true) end)
   eq(drag.track, true, 'drag keeps the track') eq(drag.text, false, 'drag hides the value text')
   sliderFrame()
