@@ -18,7 +18,7 @@ Rebind them on the menu's Keys page (click Change, press the new key, Escape can
 
 The sidebar's top button collapses it into a narrow icon bar (hover an icon for the page name) and expands it again.
 
-The Live card at the top of every page shows the current vehicle, speed, top speed, 0-100 km/h time, altitude, damage, vehicle count, and sim speed.
+The Live card on the Car page shows the current vehicle, speed, top speed, 0-100 km/h time, altitude, damage, vehicle count, and sim speed.
 
 Car page:
 

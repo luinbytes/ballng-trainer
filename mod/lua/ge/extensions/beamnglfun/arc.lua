@@ -1,5 +1,6 @@
 -- Arc-styled widget layer over BeamNG's ImGui binding (ui_imgui).
--- Port of the look of the Arc UI egui library (compact rose dark theme); no Lua version exists.
+-- Port of the Arc UI egui library's compact composition (arc/examples/fidelity.rs) with the rose dark
+-- theme; no Lua version exists.
 --
 -- In-game require string (package.path has 'lua/?.lua'; stock code requires extensions this way):
 --   local arc = require('ge/extensions/beamnglfun/arc')
@@ -11,15 +12,20 @@
 -- Widget IDs derive from labels: row widgets use '##' .. label, so labels in one card must be unique.
 -- Both '##id' and '###id' hide the suffix. The ID is independent of the visible text with '###id'.
 --
+-- Layout: arc.sidebar draws the fixed page header (icon and title of the shown page, 52 high) above a
+-- scrolling content child inset 12. Cards sit 9 apart. arc.columns splits the width into two equal
+-- columns 9 apart and stacks them when a column would be narrower than theme.columnMin. Every row
+-- widget fits the width it is given: labels wrap, button rows become a grid, inputs and key rows drop
+-- below their label, so nothing clips or scrolls sideways.
+--
 -- arc.sidebar(items, page, collapsedPtr) returns `page, visible, nextPage`. `visible` is false when the content
--- child is clipped, so callers may skip drawing the page; the child is still opened and arc.window closes it.
+-- child is clipped, so callers may skip drawing the page; the children stay open and arc.window closes them.
 -- Items are {id, label, icon}; `icon` names an arc.icons glyph. With a `collapsedPtr` (BoolPtr) a toggle row at
 -- the top switches between the labeled sidebar and an icon bar; the click takes effect next frame.
 --
--- arc.window(title, openPtr, layout, bodyFn, ...) sizes the window from `layout` = {pages, collapsed}: the
--- minimum fits the widest row any page declares (page.rows) with the current sidebar width, the first-use
--- default also fits the tallest page (page.lines, page.fixed), the maximum is theme.maxScale times the default,
--- and all three stay inside the display. Specs check the declared rows and lines against arc._measure().
+-- arc.window(title, openPtr, layout, bodyFn, ...) opens at theme.windowSize on first use, never smaller than
+-- the sidebar plus theme.minContentWidth, never larger than theme.maxScale times the default, and always
+-- inside the display. `layout` = {pages, collapsed}: the sidebar items and the collapsed pointer.
 --
 -- arc.window unwinds open scopes and styles in reverse order before re-raising draw or cleanup errors.
 
@@ -65,7 +71,8 @@ local function mergeChannels(dl) im.ImDrawList_ChannelsMerge(dl) end
 local function rgb(r, g, b, a) return { r / 255, g / 255, b / 255, a or 1 } end
 
 -- Colors are arrays {r, g, b, a} in 0..1. Values come from arc/src/theme/colors.rs (dark) with
--- the compact_rose overrides from theme/mod.rs.
+-- the compact_rose overrides from theme/mod.rs. Metrics follow the compact density in
+-- arc/src/theme/metrics.rs and the fidelity example's shell.
 arc.theme = {
   colors = {
     backdrop = rgb(7, 7, 9),
@@ -85,6 +92,8 @@ arc.theme = {
     danger = rgb(201, 105, 122),
     clear = { 0, 0, 0, 0 },
   },
+  windowSize = { 880, 600 }, -- first-use size
+  minContentWidth = 300, -- narrowest content child; widgets reflow down to it
   sidebarWidth = 200,
   iconBarWidth = 44,    -- collapsed sidebar; grows with the font so icons keep their inset
   iconInset = 6,        -- collapsed sidebar row inset
@@ -93,16 +102,25 @@ arc.theme = {
   controlRounding = 6,  -- 0.75 * rounding
   padding = 12,         -- surface/content padding
   spacing = 6,
-  fieldWidth = 150,     -- right-aligned control width in a card row
-  rowHeight = 28,       -- sidebar row
+  cardGap = 9,          -- between cards and columns (1.5 x spacing)
+  rowGap = 4,           -- between rows inside a card
+  cardHeaderPadding = 6, -- vertical padding around a card title
+  columnMin = 260,      -- arc.columns stacks below this column width
+  labelMin = 80,        -- a key row moves its controls below a label narrower than this
+  inputMin = 120,       -- an input row moves its field below a label that leaves less than this
+  keyGap = 3,           -- between key caps
+  grabSize = 12,        -- slider grab diameter
+  trackHeight = 4,      -- slider track thickness
   framePadding = { 10, 5 },
   itemGap = 8,          -- horizontal item spacing
   scrollbarSize = 10,
-  displayMargin = 40,   -- the window never grows closer than this to the display edges
+  rowHeight = 28,       -- sidebar row
+  displayMargin = 40,   -- the window never opens closer than this to the display edges
   maxScale = 1.6,       -- maximum size relative to the default size
 }
 
 local function v4(c) return im.ImVec4(c[1], c[2], c[3], c[4]) end
+local function u32(c) return im.GetColorU322(v4(c)) end
 
 local function pushColor(index, color)
   im.PushStyleColor2(index, v4(color))
@@ -115,6 +133,9 @@ local function pushVar(index, value)
   opened(popVar)
 end
 
+local function popColors(n) for _ = 1, n do popColor() closed() end end
+local function popVars(n) for _ = 1, n do popVar() closed() end end
+
 local function buildColors()
   local c = arc.theme.colors
   return {
@@ -125,7 +146,7 @@ local function buildColors()
     { im.Col_FrameBgActive, c.overlayActive },
     { im.Col_TitleBg, c.header }, { im.Col_TitleBgActive, c.header },
     { im.Col_TitleBgCollapsed, c.header },
-    { im.Col_Button, c.surface }, { im.Col_ButtonHovered, c.surfaceHover },
+    { im.Col_Button, c.surfaceHover }, { im.Col_ButtonHovered, c.border },
     { im.Col_ButtonActive, c.overlayActive },
     { im.Col_Header, c.overlayActive }, { im.Col_HeaderHovered, c.surfaceHover },
     { im.Col_HeaderActive, c.overlayActive },
@@ -184,53 +205,28 @@ local function textWidth(text) return im.CalcTextSize(text).x end
 
 local function buttonWidth(label) return textWidth(shown(label)) + 2 * arc.theme.framePadding[1] end
 
--- Width a label + control row needs; `ctrlW` nil is a slider or input field.
-local function rowNeed(label, ctrlW)
-  return textWidth(shown(label)) + arc.theme.itemGap + (ctrlW or arc.theme.fieldWidth)
+-- Window-local x of the right edge rows fill up to: a card's inner edge or a column's edge. nil is the
+-- content region's edge. arc.window resets it every frame.
+local edge
+
+-- Width from the cursor to the current right edge.
+function arc.availWidth()
+  if edge then return edge - im.GetCursorPosX() end
+  return im.GetContentRegionAvail().x
 end
 
--- Layout measured while a page draws: lines started, list heights, and the widest row.
--- Wrapped text and filling lists count as zero width.
-local lines, fixed, rowW, widest, onSameLine, measuring = 0, 0, 0, 0, false, true
-
-local function item(width, count, px)
-  if not measuring then return end
-  if onSameLine then
-    rowW = rowW + arc.theme.itemGap + width
-  else
-    lines, fixed, rowW = lines + (count or 1), fixed + (px or 0), width
-  end
-  onSameLine = false
-  if rowW > widest then widest = rowW end
+-- Unformatted text wrapped at window-local x `wrapX`.
+local function wrapped(text, wrapX)
+  im.PushTextWrapPos(wrapX)
+  opened(popTextWrap)
+  im.TextUnformatted(text)
+  im.PopTextWrapPos()
+  closed()
 end
-
--- Widest row, lines, and fixed list height drawn in the last window frame.
-function arc._measure() return widest, lines, fixed end
 
 local function sidebarWidth(collapsed)
   local t = arc.theme
   return collapsed and math.max(t.iconBarWidth, im.GetFontSize() + 4 * t.iconInset + 4) or t.sidebarWidth
-end
-
-local function lineHeight() return im.GetFrameHeight() + arc.theme.spacing end
-
--- Widest declared row of any page. A row is an array of button labels (a plain or arc.buttons row),
--- {slider = label} or {toggle = label}.
-local function contentWidth(pages)
-  local w = 0
-  for _, page in ipairs(pages) do
-    for _, r in ipairs(page.rows or {}) do
-      local need
-      if r.slider then need = rowNeed(r.slider)
-      elseif r.toggle then need = rowNeed(r.toggle, im.GetFrameHeight())
-      else
-        need = (#r - 1) * arc.theme.itemGap
-        for _, label in ipairs(r) do need = need + buttonWidth(label) end
-      end
-      w = math.max(w, need)
-    end
-  end
-  return w
 end
 
 local function clamp(v, lo, hi) return math.max(lo, math.min(hi, v)) end
@@ -239,26 +235,18 @@ local function clamp(v, lo, hi) return math.max(lo, math.min(hi, v)) end
 local function windowSizes(layout)
   local t = arc.theme
   local p = t.padding
-  local pages = layout.pages
   local collapsed = layout.collapsed and layout.collapsed[0]
-  local titleH = im.GetFrameHeight()
-  -- Content insets and card insets (both sides each), scrollbar, window border (2 x 1 px).
-  local chromeW = 4 * p + t.scrollbarSize + 2
-  local chromeH = titleH + 2 * p + 2
-  local rowsW = contentWidth(pages)
-  local headerH = t.headerHeight + 2 * t.spacing
-  local pageH = 0
-  for _, page in ipairs(pages) do
-    pageH = math.max(pageH, (page.lines or 0) * lineHeight() + (page.fixed or 0))
-  end
-  local sidebarH = (#pages + 1) * (t.rowHeight + t.spacing) + t.spacing
+  local frameH = im.GetFrameHeight()
   local display = im.GetMainViewport().Size
   local capW = math.max(1, display.x - 2 * t.displayMargin)
   local capH = math.max(1, display.y - 2 * t.displayMargin)
-  local minW = math.min(sidebarWidth(collapsed) + chromeW + rowsW, capW)
-  local minH = math.min(chromeH + math.max(sidebarH, headerH + lineHeight()), capH)
-  local defW = clamp(sidebarWidth(false) + chromeW + rowsW, minW, capW)
-  local defH = clamp(chromeH + headerH + pageH, minH, capH)
+  -- Title bar and window border (2 x 1 px) around the header, content insets, and three rows.
+  local contentH = frameH + 2 + t.headerHeight + 2 * p + 3 * (frameH + t.rowGap)
+  local sidebarH = frameH + 2 + 2 * p + (#(layout.pages or {}) + 1) * (t.rowHeight + t.spacing)
+  local minW = math.min(sidebarWidth(collapsed) + 2 * p + 2 + t.minContentWidth, capW)
+  local minH = math.min(math.max(contentH, sidebarH), capH)
+  local defW = clamp(t.windowSize[1], minW, capW)
+  local defH = clamp(t.windowSize[2], minH, capH)
   local maxW = clamp(defW * t.maxScale, defW, display.x)
   local maxH = clamp(defH * t.maxScale, defH, display.y)
   return { minW, minH }, { defW, defH }, { maxW, maxH }
@@ -282,7 +270,7 @@ local function drawWindow(title, openPtr, layout, bodyFn, ...)
   -- End takes the padding entry now that Begin has consumed the temporary padding.
   uFn[paddingDepth] = endWindow
   closed()
-  lines, fixed, rowW, widest, onSameLine, measuring = 0, 0, 0, 0, false, true
+  edge = nil
   if visible then bodyFn(...) end
 end
 
@@ -291,6 +279,7 @@ function arc.window(title, openPtr, layout, bodyFn, ...)
   local depth = uN
   local ok, err = pcall(drawWindow, title, openPtr, layout, bodyFn, ...)
   local clean, cleanupError = unwind(depth)
+  edge = nil
   if not ok then error(err, 0) end
   if not clean then error(cleanupError, 0) end
 end
@@ -354,6 +343,11 @@ arc.icons = {
   end,
 }
 
+local function drawIcon(dl, icon, x, y, s, col)
+  local fn = arc.icons[icon]
+  if fn then fn(dl, x, y, s, col, math.max(1, s / 10)) end
+end
+
 -- Unformatted tooltip for the last item, only while the mouse is over it.
 local function tooltip(text)
   -- Without NoNavOverride, keyboard/gamepad nav makes IsItemHovered report the nav-focused item
@@ -376,10 +370,9 @@ local function sidebarRow(id, icon, text, tip, selected, width, collapsed)
   local origin = im.GetItemRectMin()
   local s = im.GetFontSize()
   local dl = im.GetWindowDrawList()
-  local col = im.GetColorU322(v4(selected and t.colors.accent or t.colors.text))
+  local col = u32(selected and t.colors.accent or t.colors.text)
   local x = collapsed and origin.x + (width - s) / 2 or origin.x + t.iconInset + 2
-  local drawIcon = arc.icons[icon]
-  if drawIcon then drawIcon(dl, x, origin.y + (t.rowHeight - s) / 2, s, col, math.max(1, s / 10)) end
+  drawIcon(dl, icon, x, origin.y + (t.rowHeight - s) / 2, s, col)
   if text then
     im.ImDrawList_AddText1(dl, P(x + s + 10, origin.y + (t.rowHeight - im.GetTextLineHeight()) / 2), col, text)
   end
@@ -387,11 +380,31 @@ local function sidebarRow(id, icon, text, tip, selected, width, collapsed)
   return clicked and true or false
 end
 
+-- Fixed page header at the top of the content child: icon and title, then a full-width rule.
+local function header(item)
+  local t = arc.theme
+  local p, h = t.padding, t.headerHeight
+  im.SetCursorPos(P(0, 0))
+  local origin = im.GetCursorScreenPos()
+  local width = im.GetContentRegionAvail().x
+  local dl = im.GetWindowDrawList()
+  local s = im.GetFontSize()
+  local textX = p
+  if item.icon and arc.icons[item.icon] then
+    drawIcon(dl, item.icon, origin.x + p, origin.y + (h - s) / 2, s, u32(t.colors.text))
+    textX = p + s + t.itemGap
+  end
+  im.SetCursorPos(P(textX, (h - im.GetTextLineHeight()) / 2))
+  im.TextUnformatted(item.label)
+  line(dl, origin.x, origin.y + h, origin.x + width, origin.y + h, u32(t.colors.border), 1)
+end
+
 function arc.sidebar(items, page, collapsedPtr)
   local t = arc.theme
-  local found = false
-  for _, it in ipairs(items) do if it.id == page then found = true break end end
-  if not found then page = items[1] and items[1].id end
+  local shownItem
+  for _, it in ipairs(items) do if it.id == page then shownItem = it break end end
+  shownItem = shownItem or items[1]
+  page = shownItem and shownItem.id
 
   local nextPage = page
   local collapsed = collapsedPtr and collapsedPtr[0] or false
@@ -425,32 +438,29 @@ function arc.sidebar(items, page, collapsedPtr)
   im.SameLine(0, 0)
   local contentVisible = im.BeginChild1('##arc_content', P(0, 0), true)
   opened(endChild)
-  -- Inner child inset by the theme padding (left, top, right, bottom) holds the page content.
+  if contentVisible and shownItem then header(shownItem) end
+  -- The scrolling child below the header is inset by the theme padding on every side.
   local p = t.padding
-  im.SetCursorPos(P(p, p))
+  im.SetCursorPos(P(p, t.headerHeight + p))
   local avail = im.GetContentRegionAvail()
-  local innerVisible = im.BeginChild1('##arc_content_inner', P(avail.x - p, avail.y - p), false)
+  -- Top-level items in the content are cards and column groups, so this spacing is the card gap.
+  pushVar(im.StyleVar_ItemSpacing, { t.itemGap, t.cardGap })
+  local innerVisible = im.BeginChild1('##arc_content_inner', P(math.max(1, avail.x - p), math.max(1, avail.y - p)), false)
   opened(endChild)
-  -- Both children stay open for arc.window to close.
+  -- Both children and the spacing stay open for arc.window to close.
   return page, (contentVisible and innerVisible) and true or false, nextPage
 end
 
-function arc.header(title)
-  local h = arc.theme.headerHeight
-  local y = im.GetCursorPosY()
-  im.SetCursorPosY(y + (h - im.GetTextLineHeight()) / 2)
-  im.TextUnformatted(title)
-  im.SetCursorPosY(y + h)
-  im.Separator()
-  im.Spacing()
-end
-
+-- Titled card: a compact header strip (title left), a divider, and the body padded by theme.padding.
+-- Rows inside fill up to the card's inner right edge.
 function arc.card(title, bodyFn, ...)
   local t = arc.theme
   local dl = im.GetWindowDrawList()
   local p0 = im.GetCursorScreenPos()
-  local width = im.GetContentRegionAvail().x
-  item(0, 2) -- title line plus the card's padding and spacing
+  local x0 = im.GetCursorPosX()
+  local width = arc.availWidth()
+  local headerH = im.GetFrameHeight() + 2 * t.cardHeaderPadding
+  local outerEdge = edge
   -- Two channels so the background is painted behind content whose height is unknown yet.
   im.ImDrawList_ChannelsSplit(dl, 2)
   opened(mergeChannels, dl)
@@ -460,64 +470,121 @@ function arc.card(title, bodyFn, ...)
   im.PushID1(title)
   opened(popID)
   im.Indent(t.padding)
-  im.Dummy(im.ImVec2(1, t.padding / 2))
-  im.TextColored(v4(t.colors.accent), '%s', title)
-  im.Separator()
-  im.Spacing()
+  edge = x0 + width - t.padding
+  pushVar(im.StyleVar_ItemSpacing, { t.itemGap, 0 })
+  im.Dummy(P(1, t.cardHeaderPadding))
+  im.AlignTextToFramePadding()
+  im.TextColored(v4(t.colors.text), '%s', title)
+  im.Dummy(P(1, t.cardHeaderPadding + t.padding))
+  popVar()
+  closed()
+  pushVar(im.StyleVar_ItemSpacing, { t.itemGap, t.rowGap })
   bodyFn(...)
-  im.Dummy(im.ImVec2(1, t.padding / 2))
+  im.Dummy(P(1, t.padding - t.rowGap))
+  popVar()
+  closed()
+  edge = outerEdge
   im.Unindent(t.padding)
   im.PopID()
   closed()
   im.EndGroup()
   closed()
-  local p1 = im.ImVec2(p0.x + width, im.GetItemRectMax().y)
+  local p1 = P(p0.x + width, im.GetItemRectMax().y)
   im.ImDrawList_ChannelsSetCurrent(dl, 0)
-  im.ImDrawList_AddRectFilled(dl, p0, p1, im.GetColorU322(v4(t.colors.surface)), t.rounding)
-  im.ImDrawList_AddRect(dl, p0, p1, im.GetColorU322(v4(t.colors.border)), t.rounding)
+  im.ImDrawList_AddRectFilled(dl, p0, p1, u32(t.colors.surface), t.rounding)
+  line(dl, p0.x, p0.y + headerH, p0.x + width, p0.y + headerH, u32(t.colors.border), 1)
+  im.ImDrawList_AddRect(dl, p0, p1, u32(t.colors.border), t.rounding)
   im.ImDrawList_ChannelsMerge(dl)
   closed()
-  im.Spacing()
 end
 
--- Width left in the current row up to the card's right padding.
-function arc.availWidth()
-  return im.GetContentRegionAvail().x - arc.theme.padding
+local function column(x, width, fn, ...)
+  edge = x + width
+  im.BeginGroup()
+  opened(endGroup)
+  fn(...)
+  im.EndGroup()
+  closed()
 end
 
--- Label on the left, control pinned to the right edge of the row. `ctrlW` nil fills the space
--- after the label. The control's ID is '##' .. label.
-local function row(label, ctrlW, drawControl, clickableLabel)
+-- Two equal columns theme.cardGap apart; `left(...)` then `right(...)` stacked in one column when a
+-- column would be narrower than theme.columnMin.
+function arc.columns(left, right, ...)
+  local t = arc.theme
   local x0 = im.GetCursorPosX()
-  local right = x0 + arc.availWidth()
-  local text = shown(label)
-  local id = '##' .. label
-  item(rowNeed(label, ctrlW))
-  local labelEnd = x0 + textWidth(text) + arc.theme.itemGap
-  ctrlW = ctrlW or math.max(1, right - labelEnd)
+  local width = math.floor((arc.availWidth() - t.cardGap) / 2)
+  if width < t.columnMin then
+    left(...)
+    right(...)
+    return
+  end
+  local outerEdge = edge
+  column(x0, width, left, ...)
+  im.SameLine(0, 0)
+  im.SetCursorPosX(x0 + width + t.cardGap)
+  column(x0 + width + t.cardGap, width, right, ...)
+  edge = outerEdge
+end
+
+-- Label text wrapped to `width` and aligned with frame-height controls on its first line.
+local function label(text, x0, width)
   im.AlignTextToFramePadding()
-  im.TextUnformatted(text)
-  local labelClicked = false
-  local hitSize = clickableLabel and im.GetItemRectSize()
-  if hitSize and hitSize.x > 0 and hitSize.y > 0 then
-    -- Keep the text and button on the same layout line while overlaying the hit box.
+  wrapped(text, x0 + math.max(1, width))
+end
+
+-- Arc switch: a checkbox for input (mouse, keyboard, gamepad) with its frame hidden, the whole label as a
+-- second hit box, and a pill drawn over the checkbox. Returns changed.
+function arc.toggle(text, ptr)
+  local t = arc.theme
+  local c = t.colors
+  local x0 = im.GetCursorPosX()
+  local avail = arc.availWidth()
+  local frameH = im.GetFrameHeight()
+  local switchH = math.floor(im.GetFontSize() * 1.25 + 0.5)
+  local switchW = math.floor(switchH * 1.8 + 0.5)
+  local labelW = math.max(1, avail - switchW - t.itemGap)
+  local id = '##' .. text
+  local top = im.GetCursorScreenPos().y
+  label(shown(text), x0, labelW)
+  local labelClicked, hovered = false, false
+  local size = im.GetItemRectSize()
+  if size.x > 0 and size.y > 0 then
+    -- Keep the text and switch on the same layout line while overlaying the hit box. The text rect
+    -- starts below the row top by the frame padding, the hit box at the row top.
+    local textMin = im.GetItemRectMin()
     im.SameLine(0, 0)
-    im.SetCursorScreenPos(im.GetItemRectMin())
+    im.SetCursorScreenPos(P(textMin.x, top))
     im.PushID1('arc_toggle_labels')
     opened(popID)
-    labelClicked = im.InvisibleButton(id .. ':label', hitSize)
+    labelClicked = im.InvisibleButton(id .. ':label', P(labelW, math.max(textMin.y + size.y - top, frameH)))
+    hovered = im.IsItemHovered()
     im.PopID()
     closed()
   end
-  im.SameLine(math.max(right - ctrlW, labelEnd), 0)
-  return drawControl(id, ctrlW), labelClicked
-end
-
-function arc.toggle(label, ptr)
-  local changed, labelClicked = row(label, im.GetFrameHeight(), function(id) return im.Checkbox(id, ptr) end, true)
-  if changed then return true end
-  if labelClicked then ptr[0] = not ptr[0] end
-  return labelClicked and true or false
+  im.SameLine(0, 0)
+  im.SetCursorPosX(x0 + avail - (switchW + frameH) / 2)
+  pushColor(im.Col_FrameBg, c.clear)
+  pushColor(im.Col_FrameBgHovered, c.clear)
+  pushColor(im.Col_FrameBgActive, c.clear)
+  pushColor(im.Col_CheckMark, c.clear)
+  local changed = im.Checkbox(id, ptr) and true or false
+  popColors(4)
+  hovered = hovered or im.IsItemHovered()
+  if labelClicked and not changed then
+    ptr[0] = not ptr[0]
+    changed = true
+  end
+  local box = im.GetItemRectMin()
+  local cx, cy = box.x + frameH / 2, box.y + frameH / 2
+  local x1, x2 = cx - switchW / 2, cx + switchW / 2
+  local on = ptr[0] and true or false
+  local fill = on and (hovered and c.accentHover or c.accent) or (hovered and c.border or c.surfaceHover)
+  local dl = im.GetWindowDrawList()
+  im.ImDrawList_AddRectFilled(dl, P(x1, cy - switchH / 2), P(x2, cy + switchH / 2), u32(fill), switchH / 2)
+  local knobR = switchH / 2 - 3
+  local knobX = on and x2 - switchH / 2 or x1 + switchH / 2
+  im.ImDrawList_AddCircleFilled(dl, P(knobX, cy), knobR, u32(on and c.backdrop or c.muted), 0)
+  return changed
 end
 
 -- Rounds v to the precision of fmt's first conversion spec, as ImGui's RoundScalarWithFormat does.
@@ -526,122 +593,206 @@ local function roundToFormat(fmt, v)
   return spec and tonumber(spec:format(v)) or v
 end
 
--- Returns changed (value moved this frame) and released (edit finished this frame).
--- The value is drawn right-aligned left of an unlabeled slider so the grab never covers it.
--- The empty in-frame format hides ImGui's text and rounding, so arc rounds to fmt and clamps; ctrl+click input still works.
-function arc.slider(label, ptr, min, max, fmt)
+-- Whether each slider was hovered or held last frame, so the grab draws highlighted before the widget.
+local hotSliders = {}
+
+-- Labeled slider: the label left and the formatted value right above a full-width slim track.
+-- Returns changed (value moved this frame) and released (edit finished this frame). The ImGui slider
+-- under the track keeps drag, keyboard, and ctrl+click text entry; its frame and grab are hidden and its
+-- empty format hides the text, so arc rounds to fmt and clamps.
+function arc.slider(text, ptr, min, max, fmt)
   fmt = fmt or '%.2f'
-  local changed, released = false, false
-  row(label, arc.theme.fieldWidth, function(id, w)
-    local value = fmt:format(ptr[0])
-    local valueW = math.max(textWidth(fmt:format(min)), textWidth(fmt:format(max)), textWidth(value))
-    local gap = arc.theme.itemGap
-    im.SetCursorPosX(im.GetCursorPosX() + valueW - textWidth(value))
-    im.TextUnformatted(value)
-    im.SameLine(0, gap)
-    im.SetNextItemWidth(math.max(1, w - valueW - gap))
-    changed = im.SliderFloat(id, ptr, min, max, '') and true or false
-    if changed then ptr[0] = math.min(max, math.max(min, roundToFormat(fmt, ptr[0]))) end
-    released = im.IsItemDeactivatedAfterEdit() and true or false
-  end)
+  local t = arc.theme
+  local c = t.colors
+  local x0 = im.GetCursorPosX()
+  local avail = arc.availWidth()
+  local id = '##' .. text
+  local value = fmt:format(ptr[0])
+  local valueW = textWidth(value)
+  wrapped(shown(text), x0 + math.max(1, avail - valueW - t.itemGap))
+  im.SameLine(0, 0)
+  im.SetCursorPosX(x0 + math.max(0, avail - valueW))
+  pushColor(im.Col_Text, c.muted)
+  im.TextUnformatted(value)
+  popColor()
+  closed()
+
+  pushVar(im.StyleVar_FramePadding, { t.framePadding[1], 1 })
+  pushVar(im.StyleVar_GrabMinSize, t.grabSize)
+  for _, index in ipairs({ im.Col_FrameBg, im.Col_FrameBgHovered, im.Col_FrameBgActive,
+    im.Col_SliderGrab, im.Col_SliderGrabActive }) do
+    pushColor(index, c.clear)
+  end
+  local origin = im.GetCursorScreenPos()
+  local width = math.max(1, avail)
+  local h = im.GetFrameHeight()
+  -- ImGui keeps 2 px of grab padding and centers the grab on the usable length.
+  local x1, x2 = origin.x + 2 + t.grabSize / 2, origin.x + width - 2 - t.grabSize / 2
+  local span = max - min
+  local frac = span > 0 and clamp((ptr[0] - min) / span, 0, 1) or 0
+  local gx, cy = x1 + frac * math.max(0, x2 - x1), origin.y + h / 2
+  local half = t.trackHeight / 2
+  local hot = hotSliders[id]
+  local dl = im.GetWindowDrawList()
+  im.ImDrawList_AddRectFilled(dl, P(x1, cy - half), P(x2, cy + half), u32(c.border), half)
+  im.ImDrawList_AddRectFilled(dl, P(x1, cy - half), P(gx, cy + half), u32(c.accent), half)
+  im.ImDrawList_AddCircleFilled(dl, P(gx, cy), t.grabSize / 2, u32(hot and c.accentHover or c.accent), 0)
+  im.ImDrawList_AddCircleFilled(dl, P(gx, cy), t.grabSize / 5, u32(c.text), 0)
+
+  im.SetNextItemWidth(width)
+  local changed = im.SliderFloat(id, ptr, min, max, '') and true or false
+  if changed then ptr[0] = math.min(max, math.max(min, roundToFormat(fmt, ptr[0]))) end
+  local released = im.IsItemDeactivatedAfterEdit() and true or false
+  hotSliders[id] = (im.IsItemActive() or im.IsItemHovered()) and true or false
+  popColors(5)
+  popVars(2)
   return changed, released
 end
 
-function arc.input(label, buf, size)
-  return row(label, nil, function(id, w)
-    im.SetNextItemWidth(w)
-    return im.InputText(id, buf, size)
-  end) and true or false
+-- Label and a text field filling the rest of the row, or the whole next line when the label leaves
+-- less than theme.inputMin.
+function arc.input(text, buf, size)
+  local t = arc.theme
+  local x0 = im.GetCursorPosX()
+  local avail = arc.availWidth()
+  local labelText = shown(text)
+  local labelW = math.min(textWidth(labelText), avail)
+  local fieldW = avail - labelW - t.itemGap
+  label(labelText, x0, labelW)
+  if fieldW >= t.inputMin then
+    im.SameLine(0, 0)
+    im.SetCursorPosX(x0 + labelW + t.itemGap)
+  else
+    fieldW = avail
+  end
+  im.SetNextItemWidth(math.max(1, fieldW))
+  return im.InputText('##' .. text, buf, size) and true or false
 end
 
--- Button sized to its label. Use a '###id' suffix to keep the ID stable while the label changes.
-function arc.button(label)
-  item(buttonWidth(label))
-  return im.Button(label) and true or false
-end
-
--- A row of buttons that fills the card with equal widths when every label fits that width, and
--- falls back to label-sized buttons in a narrow window, so it needs no more width than a plain row.
--- Returns the index of the clicked button, or nil.
+-- Buttons in a grid that fills the row: as many equal-width buttons per row as the widest label allows,
+-- spread evenly over the rows. Returns the index of the clicked button, or nil.
 function arc.buttons(labels)
   local gap = arc.theme.itemGap
   local count = #labels
-  local need, widest = (count - 1) * gap, 0
-  for _, label in ipairs(labels) do
-    local w = buttonWidth(label)
-    need, widest = need + w, math.max(widest, w)
-  end
-  item(need)
-  local equal = math.floor((arc.availWidth() - (count - 1) * gap) / count)
-  local size = im.ImVec2(equal >= widest and equal or 0, 0)
+  local widest = 0
+  for _, l in ipairs(labels) do widest = math.max(widest, buttonWidth(l)) end
+  local avail = arc.availWidth()
+  local perRow = clamp(math.floor((avail + gap) / (widest + gap)), 1, count)
+  perRow = math.ceil(count / math.ceil(count / perRow))
+  local size = P(math.max(1, math.floor((avail - (perRow - 1) * gap) / perRow)), 0)
   local clicked
-  for i, label in ipairs(labels) do
-    if i > 1 then im.SameLine(0, gap) end
-    if im.Button(label, size) then clicked = i end
+  for i, l in ipairs(labels) do
+    if (i - 1) % perRow ~= 0 then im.SameLine(0, gap) end
+    if im.Button(l, size) then clicked = i end
   end
   return clicked
 end
 
 -- Read-only row: a muted label on the left and the value right-aligned in the theme color named
 -- by `tone` (default text). A value too long for the row wraps onto the next line.
-function arc.field(label, value, tone)
+function arc.field(labelText, value, tone)
   local t = arc.theme
   local x0 = im.GetCursorPosX()
   local avail = arc.availWidth()
-  item(0)
   pushColor(im.Col_Text, t.colors.muted)
-  im.TextUnformatted(label)
+  wrapped(labelText, x0 + avail)
   popColor()
   closed()
   local valueW = textWidth(value)
-  if textWidth(label) + t.itemGap + valueW <= avail then im.SameLine(x0 + avail - valueW, 0) end
+  if textWidth(labelText) + t.itemGap + valueW <= avail then
+    im.SameLine(0, 0)
+    im.SetCursorPosX(x0 + avail - valueW)
+  end
   pushColor(im.Col_Text, t.colors[tone or 'text'])
-  im.PushTextWrapPos(x0 + avail)
-  opened(popTextWrap)
-  im.TextUnformatted(value)
-  im.PopTextWrapPos()
-  closed()
+  wrapped(value, x0 + avail)
   popColor()
   closed()
 end
 
--- Puts the next widget on the current row (button rows, a text after a button).
-function arc.sameLine()
-  onSameLine = true
-  im.SameLine()
-end
-
--- Unformatted text wrapped at the card's right padding; `muted` draws it in the muted color.
+-- Unformatted text wrapped at the row's right edge; `muted` draws it in the muted color.
 function arc.text(str, muted)
-  item(0)
   if muted then pushColor(im.Col_Text, arc.theme.colors.muted) end
-  im.PushTextWrapPos(im.GetCursorPosX() + arc.availWidth())
-  opened(popTextWrap)
-  im.TextUnformatted(str)
-  im.PopTextWrapPos()
-  closed()
+  wrapped(str, im.GetCursorPosX() + arc.availWidth())
   if muted then popColor() closed() end
 end
 
--- Scrollable bordered list region. `width` nil fills the row up to the card's right padding.
+-- Key caps for a BeamNG control name ('ctrl shift f1'), or a muted 'unbound'. Returns the width.
+local function keyCaps(control, x, y, h, dl, measureOnly)
+  local t = arc.theme
+  if not control then
+    if not measureOnly then
+      im.ImDrawList_AddText1(dl, P(x, y + (h - im.GetTextLineHeight()) / 2), u32(t.colors.muted), 'unbound')
+    end
+    return textWidth('unbound')
+  end
+  local capH = im.GetFontSize() + 4
+  local w = 0
+  for part in control:gmatch('%S+') do
+    local name = part:sub(1, 1):upper() .. part:sub(2)
+    local capW = math.max(textWidth(name) + 8, capH)
+    if not measureOnly then
+      local cx, top = x + w, y + (h - capH) / 2
+      im.ImDrawList_AddRectFilled(dl, P(cx, top), P(cx + capW, top + capH), u32(t.colors.overlayIdle), 4)
+      im.ImDrawList_AddRect(dl, P(cx, top), P(cx + capW, top + capH), u32(t.colors.border), 4)
+      im.ImDrawList_AddText1(dl, P(cx + (capW - textWidth(name)) / 2, top + (capH - im.GetTextLineHeight()) / 2),
+        u32(t.colors.text), name)
+    end
+    w = w + capW + t.keyGap
+  end
+  return math.max(0, w - t.keyGap)
+end
+
+local KEY_IDLE, KEY_CAPTURING = 'Change', 'Press a key...'
+
+-- Key binding row: the action label left, its key caps and a Change button right. The button reads
+-- 'Press a key...' in the accent color while `capturing`; its ID is '###' .. id either way. The controls
+-- move below a label narrower than theme.labelMin. Returns true when the button is clicked.
+function arc.keybind(text, control, capturing, id)
+  local t = arc.theme
+  local x0 = im.GetCursorPosX()
+  local avail = arc.availWidth()
+  local frameH = im.GetFrameHeight()
+  local buttonW = math.max(buttonWidth(KEY_IDLE), buttonWidth(KEY_CAPTURING))
+  local capsW = keyCaps(control, 0, 0, frameH, nil, true)
+  local controlsW = capsW + t.itemGap + buttonW
+  local labelW = avail - controlsW - t.itemGap
+  local stacked = labelW < t.labelMin
+  label(text, x0, stacked and avail or labelW)
+  if not stacked then im.SameLine(0, 0) end
+  im.SetCursorPosX(x0 + math.max(0, avail - controlsW))
+  local origin = im.GetCursorScreenPos()
+  im.Dummy(P(math.max(1, capsW), frameH))
+  keyCaps(control, origin.x, origin.y, frameH, im.GetWindowDrawList())
+  im.SameLine(0, t.itemGap)
+  if capturing then pushColor(im.Col_Text, t.colors.accent) end
+  local clicked = im.Button((capturing and KEY_CAPTURING or KEY_IDLE) .. '###' .. id, P(buttonW, 0))
+  if capturing then popColor() closed() end
+  return clicked and true or false
+end
+
+-- Scrollable bordered list region. `width` nil fills the row.
 function arc.list(id, width, height, bodyFn)
-  item(0, 0, height + arc.theme.spacing)
+  local t = arc.theme
   pushVar(im.StyleVar_ChildBorderSize, 1)
-  local visible = im.BeginChild1(id, im.ImVec2(width or arc.availWidth(), height), true)
+  pushVar(im.StyleVar_WindowPadding, { t.spacing, t.spacing })
+  pushColor(im.Col_ChildBg, t.colors.background)
+  local visible = im.BeginChild1(id, P(math.max(1, width or arc.availWidth()), height), true)
   opened(endChild)
-  -- Rows inside the list are not page rows; arc.window resets the flag if bodyFn raises.
-  measuring = false
+  -- Rows fill the list, not the card around it.
+  local outerEdge = edge
+  edge = nil
   if visible then bodyFn() end
-  measuring = true
+  edge = outerEdge
   im.EndChild()
   closed()
-  popVar()
+  popColor()
   closed()
+  popVars(2)
 end
 
 -- One row of an arc.list; returns true when clicked.
-function arc.selectable(label, selected)
-  return im.Selectable1(label, selected) and true or false
+function arc.selectable(text, selected)
+  return im.Selectable1(text, selected) and true or false
 end
 
 return arc

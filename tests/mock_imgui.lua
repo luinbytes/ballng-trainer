@@ -16,6 +16,8 @@
 --       Like mock.script, but only for the next call whose first argument equals `label`.
 --   mock.flip(label, ptr)   -- ready-made script function: flips ptr[0], returns true (changed)
 --   mock.setTo(v)           -- ready-made script function: sets ptr[0] = v, returns true
+--   mock.region            -- {x, y} that GetContentRegionAvail returns (400 x 300 after reset); set it
+--                           -- to draw at another width.
 --   mock.press(keyName, modifiers)
 --       Makes IsKeyPressed(ui_imgui[keyName]) return true until mock.reset(); `modifiers` is an
 --       optional { KeyCtrl = true, KeyShift = true, KeyAlt = true } returned by GetIO().
@@ -33,7 +35,7 @@
 
 local ffi = require('ffi')
 
-local mock = { counts = {}, calls = {}, queue = {}, labelQueue = {} }
+local mock = { counts = {}, calls = {}, queue = {}, labelQueue = {}, region = { x = 400, y = 300 } }
 
 local function vec2(x, y) return { x = x or 0, y = y or 0 } end
 local function vec4(x, y, z, w) return { x = x, y = y, z = z, w = w } end
@@ -50,7 +52,7 @@ local defaults = {
   GetItemRectSize = function() return vec2(100, 50) end,
   GetMainViewport = function() return { Size = vec2(1920, 1080) } end,
   GetFontSize = 14,
-  GetContentRegionAvail = function() return vec2(400, 300) end,
+  GetContentRegionAvail = function() return vec2(mock.region.x, mock.region.y) end,
   CalcTextSize = function(s) return vec2(#s * 7, 14) end,
   GetCursorPosX = 0, GetCursorPosY = 0, GetFrameHeight = 22, GetTextLineHeight = 14,
   GetWindowDrawList = function() return {} end,
@@ -77,7 +79,7 @@ local functions = {
   'SetNextWindowSize', 'SetNextWindowSizeConstraints', 'SetNextItemWidth', 'SameLine', 'Spacing', 'Dummy',
   'Separator', 'Indent', 'Unindent', 'AlignTextToFramePadding', 'TextColored', 'TextUnformatted',
   'Button', 'InvisibleButton', 'Checkbox', 'SliderFloat', 'Selectable1', 'InputText', 'IsItemClicked',
-  'IsItemDeactivatedAfterEdit',
+  'IsItemDeactivatedAfterEdit', 'IsItemActive',
   'IsKeyPressed', 'GetIO',
   'GetCursorPosX', 'GetCursorPosY', 'SetCursorPos', 'SetCursorPosY', 'GetCursorScreenPos', 'GetItemRectMax',
   'SetCursorScreenPos', 'GetItemRectSize', 'SetCursorPosX', 'GetMousePos', 'SetNextWindowPos',
@@ -101,6 +103,7 @@ local enums = {
   'StyleVar_FrameRounding', 'StyleVar_GrabRounding', 'StyleVar_ScrollbarRounding',
   'StyleVar_WindowBorderSize', 'StyleVar_ChildBorderSize', 'StyleVar_FrameBorderSize',
   'StyleVar_WindowPadding', 'StyleVar_FramePadding', 'StyleVar_ItemSpacing', 'StyleVar_ScrollbarSize',
+  'StyleVar_GrabMinSize',
   'Cond_FirstUseEver',
 }
 for code = string.byte('A'), string.byte('Z') do enums[#enums + 1] = 'Key_' .. string.char(code) end
@@ -207,6 +210,7 @@ api.HoveredFlags_NoNavOverride = 2 ^ 11
 function mock.reset()
   mock.counts, mock.calls, mock.queue, mock.labelQueue = {}, {}, {}, {}
   mock.stack, mock.violation, mock.style = {}, nil, { color = {}, var = {} }
+  mock.region = { x = 400, y = 300 }
   pressed, io = {}, {}
 end
 

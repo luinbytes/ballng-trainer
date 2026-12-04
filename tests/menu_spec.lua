@@ -5,7 +5,7 @@ local mock = require('tests.mock_imgui')
 local game = require('tests.game_stub')
 
 local MENU_PATH = './mod/lua/ge/extensions/beamnglfun/menu.lua'
-local PAGES = { 'Car', 'Drive', 'GPS', 'World', 'Spawn', 'Keys' }
+local PAGES = { 'Car', 'Drive', 'GPS', 'World', 'Fun', 'Spawn', 'Keys' }
 
 local failures = 0
 local function case(name, fn)
@@ -47,10 +47,9 @@ local function firstIndex(name, from, pred)
   end
 end
 
--- The page header is the first text drawn in the content region.
+-- The page header is the text arc.sidebar draws in the fixed part of the content region.
 local function drawnPage()
-  local inner = firstIndex('BeginChild1', 1, function(c) return c.args[1] == '##arc_content_inner' end)
-  local header = inner and firstIndex('TextUnformatted', inner)
+  local header = firstIndex('TextUnformatted', 1, function(c) return c.child == '##arc_content' end)
   return header and mock.calls[header].args[1]
 end
 
@@ -71,6 +70,17 @@ end
 local function fieldValue(label)
   local list = texts()
   for i = #list - 1, 1, -1 do if list[i] == label then return list[i + 1] end end
+end
+
+-- Key caps drawn on the Keys page row whose label is `label`, joined by commas.
+local function keyCaps(label)
+  local row = firstIndex('TextUnformatted', 1, function(c) return c.args[1] == label end)
+  assert(row, 'no key row ' .. label)
+  local caps = {}
+  for i = row + 1, firstIndex('Button', row) do
+    if mock.calls[i].name == 'ImDrawList_AddText1' then caps[#caps + 1] = mock.calls[i].args[4] end
+  end
+  return table.concat(caps, ',')
 end
 
 local function countErrors()
@@ -110,38 +120,50 @@ local function installFakeEarth()
   return fake
 end
 
-case('every page draws with balanced scopes, its header, and the Live card', function()
+-- Card order with the columns stacked (the mock content is 400 wide): left column, then right.
+local CARDS = {
+  Car = 'Actions, Modifiers, Live, Tricks, Fun stuff',
+  Drive = 'Autopilot, Target vehicle, Driving style, Track',
+  GPS = 'BeamNG.Earth',
+  World = 'Other vehicles, Overlays, Gravity, Simulation, Time of day',
+  Fun = 'Weather, Day cycle, Time, Traffic, Car chaos',
+  Spawn = 'Filter, Vehicles',
+  Keys = 'Bindings',
+}
+
+case('every page draws with balanced scopes, its fixed header, and its cards task first', function()
   local menu = openMenu()
-  local cards = {
-    Car = 'Live, Actions, Modifiers, Tricks, Fun stuff',
-    Drive = 'Live, Autopilot, Target vehicle, Modes, Driving style, Track',
-    GPS = 'Live, BeamNG.Earth',
-    World = 'Live, Other vehicles, Overlays, Gravity, Simulation, Time of day',
-    Spawn = 'Live, Filter, Vehicles',
-    Keys = 'Live, Bindings',
-  }
   for _, page in ipairs(PAGES) do
     selectPage(menu, page)
     frame(menu)
     balanced()
     eq(drawnPage(), page, 'header')
-    eq(cardTitles(), cards[page], page .. ' cards')
+    eq(cardTitles(), CARDS[page], page .. ' cards')
     eq(mock.counts.Begin, 1, page .. ' one window')
   end
+  installFakeEarth()
+  selectPage(menu, 'GPS')
+  frame(menu)
+  eq(cardTitles(), 'Destination, Position, Takeover', 'GPS cards with BeamNG.Earth')
+  balanced()
 end)
 
-case('the Live card shows vehicle info on every page, or No vehicle', function()
+case('the Live card is on the Car page after the core controls and shows vehicle info, or none', function()
   local menu = openMenu()
+  frame(menu, 'Car')
+  eq(fieldValue('Vehicle'), 'Gavril D-Series - D10', 'vehicle label')
+  assert(fieldValue('Speed'):find('km/h   top'), 'speed line: ' .. fieldValue('Speed'))
+  assert(fieldValue('World'):find('vehicles   sim'), 'world line: ' .. fieldValue('World'))
   for _, page in ipairs(PAGES) do
-    selectPage(menu, page)
-    frame(menu)
-    eq(fieldValue('Vehicle'), 'Gavril D-Series - D10', page .. ' vehicle label')
-    assert(fieldValue('Speed'):find('km/h   top'), page .. ' speed line: ' .. fieldValue('Speed'))
-    assert(fieldValue('World'):find('vehicles   sim'), page .. ' world line: ' .. fieldValue('World'))
+    if page ~= 'Car' then
+      selectPage(menu, page)
+      frame(menu)
+      assert(not cardTitles():find('Live', 1, true), page .. ' has no Live card')
+    end
   end
   game.player = nil
-  mock.reset()
-  frame(menu, 'Car')
+  selectPage(menu, 'Car')
+  frame(menu)
   eq(fieldValue('Vehicle'), 'none')
 end)
 
@@ -395,6 +417,7 @@ case('an error in a control on each page closes the menu, logs once, and stays b
     Drive = function() mock.scriptLabel('Button', 'Follow target', boom) end,
     GPS = function() installFakeEarth() mock.scriptLabel('Button', 'Drive there', boom) end,
     World = function() mock.scriptLabel('SliderFloat', '##Gravity (m/s2)', boom) end,
+    Fun = function() mock.scriptLabel('Button', 'Storm', boom) end,
     Spawn = function() mock.scriptLabel('Selectable1', 'ETK 800 Series##etk800', boom) end,
     Keys = function() mock.scriptLabel('Button', 'Change###beamnglfun_flyUp', boom) end,
   }
@@ -469,8 +492,7 @@ case('the key capture button label changes while capturing and keeps its ID', fu
   local activeId = active:match('###(.+)$') or active
   eq(activeId, idleId, 'capture button ID')
   eq(idleId, 'beamnglfun_flyDown', 'ID is the action')
-  local list = table.concat(texts(), '|')
-  assert(list:find('Fly down: unbound', 1, true), 'binding line: ' .. list)
+  eq(keyCaps('Fly down'), 'unbound', 'binding row')
   mock.press('Key_F5')
   frame(menu)
   local saved = game.find('saveBindingsToDisk')
@@ -782,9 +804,8 @@ case('the Keys page lists the autopilot and ESP bindings', function()
   table.insert(game.keyboard.bindings, { control = 'shift f3', action = 'beamnglfun_autopilot', player = 0 })
   table.insert(game.keyboard.bindings, { control = 'shift f4', action = 'beamnglfun_esp', player = 0 })
   frame(menu)
-  local list = table.concat(texts(), '|')
-  has(list, 'Autopilot stop / resume: shift f3')
-  has(list, 'ESP on / off: shift f4')
+  eq(keyCaps('Autopilot stop / resume'), 'Shift,F3')
+  eq(keyCaps('ESP on / off'), 'Shift,F4')
   assert(firstIndex('Button', 1, function(c) return c.args[1] == 'Change###beamnglfun_esp' end), 'ESP change button')
 end)
 
@@ -1328,27 +1349,52 @@ local function sizes()
   return min, mock.calls[sizeAt].args[1], max
 end
 
-case('window size: min fits the widest row, default fits every page, max caps at 1.6x', function()
-  installFakeEarth() -- the GPS page at its full height
+case('window size: opens at 880 x 600, min fits the sidebar and minimum content, max caps at 1.6x', function()
   local menu = openMenu()
   frame(menu)
   local min, default, max = sizes()
-  -- Mock metrics: frame height 22, padding 12, scrollbar 10, 2 px border, header 52 + 2 x 6 spacing.
-  local chromeW, chromeH, headerH, lineH = 4 * 12 + 10 + 2, 22 + 2 * 12 + 2, 52 + 12, 22 + 6
-  local rowsW = min.x - 200 - chromeW
-  eq(default.x, min.x, 'default width is the expanded minimum')
-  near(max.x, math.min(default.x * 1.6, 1920), 'max width')
-  near(max.y, math.min(default.y * 1.6, 1080), 'max height')
-  assert(min.y <= default.y and default.y <= 1080 - 80, 'default height within display margin')
+  eq(default.x, 880, 'default width') eq(default.y, 600, 'default height')
+  eq(min.x, 200 + 2 * 12 + 2 + 300, 'min width: sidebar, insets, border, minimum content')
+  near(max.x, 880 * 1.6, 'max width')
+  near(max.y, 600 * 1.6, 'max height')
+  eq(mock.calls[firstIndex('Begin')].args[1], 'beam.ng(l) fun###beamnglfun_menu', 'visible title kept, new ID')
+end)
+
+-- Every sized widget drawn this frame, as "name width".
+local function widths()
+  local list = {}
+  for _, c in ipairs(mock.calls) do
+    local w
+    if c.name == 'Button' or c.name == 'InvisibleButton' then w = c.args[2] and c.args[2].x
+    elseif c.name == 'SetNextItemWidth' then w = c.args[1]
+    elseif c.name == 'BeginChild1' and c.child then w = c.args[2].x end
+    if w then list[#list + 1] = { c.name .. ' ' .. tostring(c.args[1]), w } end
+  end
+  return list
+end
+
+case('every page fits the minimum content width without clipping and uses two columns at the default size', function()
+  installFakeEarth()
+  local menu = openMenu()
   for _, page in ipairs(PAGES) do
     selectPage(menu, page)
+    mock.region.x = 300
     frame(menu)
-    local arc = require('ge/extensions/beamnglfun/arc')
-    local widest, lines, fixed = arc._measure()
-    if widest > rowsW then error(page .. ' row ' .. widest .. ' wider than the minimum content ' .. rowsW) end
-    local height = lines * lineH + fixed
-    if chromeH + headerH + height > default.y then error(page .. ' height ' .. height .. ' does not fit the default') end
-    assert(widest > 0 and lines > 0, page .. ' measured')
+    balanced()
+    for _, w in ipairs(widths()) do
+      if w[2] > 300 or w[2] <= 0 then error(page .. ': ' .. w[1] .. ' is ' .. w[2] .. ' wide in a 300 px region') end
+    end
+    eq(cardTitles(), page == 'GPS' and 'Destination, Position, Takeover' or CARDS[page], page .. ' stacked order')
+    mock.reset()
+    -- Content child at the default size: 880 - 200 sidebar - 2 border - 2 x 12 insets.
+    mock.region.x = 654
+    frame(menu)
+    balanced()
+    -- Spawn splits its Vehicles card, inside the card's 12 px right padding.
+    local inner = page == 'Spawn' and 654 - 12 or 654
+    local split = firstIndex('SetCursorPosX', 1, function(c) return c.args[1] == math.floor((inner - 9) / 2) + 9 end)
+    if page == 'Keys' then eq(split, nil, 'Keys rows use the full width')
+    else assert(split, page .. ' draws two columns at the default size') end
   end
 end)
 
@@ -1363,7 +1409,7 @@ case('window size: the minimum is narrower collapsed and every size respects a s
   local collapsed, default = sizes()
   eq(expanded.x - collapsed.x, 200 - 44, 'collapsed frees the sidebar width')
   eq(collapsed.y, expanded.y, 'same minimum height')
-  eq(default.x, expanded.x, 'default stays the expanded width')
+  eq(default.x, 880, 'default stays the reference width')
   mock.reset()
   mock.script('GetMainViewport', { Size = { x = 500, y = 300 } })
   frame(menu)

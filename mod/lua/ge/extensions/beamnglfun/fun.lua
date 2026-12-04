@@ -77,57 +77,59 @@ end
 -- drawSlider: the menu's slider helper, (label, ptr, min, max, format, onRelease).
 -- onSimSpeed: called with the new sim speed so the World page slider follows.
 function fun.draw(drawSlider, onSimSpeed)
-  arc.card("Weather", function()
-    drawSlider(fun.LABELS.rain, rainValue, 0, RAIN_MAX, "%.0f", setRain)
-    local preset = arc.buttons(fun.ROWS.weather)
-    if preset then setRain(RAIN_PRESETS[preset]) end
-  end)
+  arc.columns(function()
+    arc.card("Weather", function()
+      drawSlider(fun.LABELS.rain, rainValue, 0, RAIN_MAX, "%.0f", setRain)
+      local preset = arc.buttons(fun.ROWS.weather)
+      if preset then setRain(RAIN_PRESETS[preset]) end
+    end)
 
-  arc.card("Day cycle", function()
-    if arc.toggle(fun.LABELS.isDayRunning, isDayRunning) then core_environment.setTimeOfDay({play = isDayRunning[0]}) end
-    drawSlider(fun.LABELS.dayLength, dayMinutesValue, DAY_MINUTES_MIN, DAY_MINUTES_MAX, "%.0f",
-      function(minutes) setDayLength(minutes * SECONDS_PER_MINUTE) end)
-    if arc.buttons(fun.ROWS.dayCycle) then setDayLength(REAL_DAY_SECONDS) end
-  end)
+    arc.card("Day cycle", function()
+      if arc.toggle(fun.LABELS.isDayRunning, isDayRunning) then core_environment.setTimeOfDay({play = isDayRunning[0]}) end
+      drawSlider(fun.LABELS.dayLength, dayMinutesValue, DAY_MINUTES_MIN, DAY_MINUTES_MAX, "%.0f",
+        function(minutes) setDayLength(minutes * SECONDS_PER_MINUTE) end)
+      if arc.buttons(fun.ROWS.dayCycle) then setDayLength(REAL_DAY_SECONDS) end
+    end)
 
-  arc.card("Time", function()
-    local effect = arc.buttons(fun.ROWS.timeEffects)
-    -- setInstant skips the ramp that simTimeAuthority.set uses, so slow motion starts on the frame it is pressed.
-    if effect == 1 then
-      simTimeAuthority.setInstant(SLOW_MOTION_SPEED)
-      onSimSpeed(SLOW_MOTION_SPEED)
-    elseif effect == 2 then
-      simTimeAuthority.setInstant(1)
-      onSimSpeed(1)
-    elseif effect == 3 then
-      simTimeAuthority.togglePause()
-    end
-  end)
+    arc.card("Time", function()
+      local effect = arc.buttons(fun.ROWS.timeEffects)
+      -- setInstant skips the ramp that simTimeAuthority.set uses, so slow motion starts on the frame it is pressed.
+      if effect == 1 then
+        simTimeAuthority.setInstant(SLOW_MOTION_SPEED)
+        onSimSpeed(SLOW_MOTION_SPEED)
+      elseif effect == 2 then
+        simTimeAuthority.setInstant(1)
+        onSimSpeed(1)
+      elseif effect == 3 then
+        simTimeAuthority.togglePause()
+      end
+    end)
+  end, function()
+    arc.card("Traffic", function()
+      if not gameplay_traffic then
+        arc.text("Traffic is not available on this level.", true)
+        return
+      end
+      arc.field("Traffic cars", tostring(gameplay_traffic.getTrafficAmount()))
+      drawSlider(fun.LABELS.traffic, trafficValue, 0, TRAFFIC_MAX, "%.0f",
+        function(amount) gameplay_traffic.setActiveAmount(math.floor(amount + 0.5)) end)
+      local action = arc.buttons(fun.ROWS.traffic)
+      if action == 1 then gameplay_traffic.setupTraffic(AUTO_TRAFFIC_AMOUNT)
+      elseif action == 2 then gameplay_traffic.deleteVehicles() end
+    end)
 
-  arc.card("Traffic", function()
-    if not gameplay_traffic then
-      arc.text("Traffic is not available on this level.", true)
-      return
-    end
-    arc.field("Traffic cars", tostring(gameplay_traffic.getTrafficAmount()))
-    drawSlider(fun.LABELS.traffic, trafficValue, 0, TRAFFIC_MAX, "%.0f",
-      function(amount) gameplay_traffic.setActiveAmount(math.floor(amount + 0.5)) end)
-    local action = arc.buttons(fun.ROWS.traffic)
-    if action == 1 then gameplay_traffic.setupTraffic(AUTO_TRAFFIC_AMOUNT)
-    elseif action == 2 then gameplay_traffic.deleteVehicles() end
-  end)
-
-  arc.card("Car chaos", function()
-    local veh = getPlayerVehicle(0)
-    local teardown = arc.buttons(fun.ROWS.teardown)
-    local look = arc.buttons(fun.ROWS.carLook)
-    if status ~= "" then arc.text(status, true) end
-    if not veh or not (teardown or look) then return end
-    if teardown == 1 then core_funstuff.breakAllBreakgroups()
-    elseif teardown == 2 then core_funstuff.breakHinges()
-    elseif teardown == 3 then core_funstuff.deflateTires() end
-    if look == 1 then core_funstuff.openLatches()
-    elseif look == 2 then status = randomPaint(veh) end
+    arc.card("Car chaos", function()
+      local veh = getPlayerVehicle(0)
+      local teardown = arc.buttons(fun.ROWS.teardown)
+      local look = arc.buttons(fun.ROWS.carLook)
+      if status ~= "" then arc.text(status, true) end
+      if not veh or not (teardown or look) then return end
+      if teardown == 1 then core_funstuff.breakAllBreakgroups()
+      elseif teardown == 2 then core_funstuff.breakHinges()
+      elseif teardown == 3 then core_funstuff.deflateTires() end
+      if look == 1 then core_funstuff.openLatches()
+      elseif look == 2 then status = randomPaint(veh) end
+    end)
   end)
 end
 
