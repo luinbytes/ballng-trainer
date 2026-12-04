@@ -685,12 +685,12 @@ end)
 
 case('a long selectable label wraps inside its row and keeps its ID', function()
   mock.region.x = 100
-  local label = 'Gavril D-Series - D10 Raptor Long Bed##d10' -- 35 shown characters, 245 px
+  local label = 'Gavril D-Series - D10 Raptor Long Bed###d10' -- 35 shown characters, 245 px
   mock.scriptLabel('Selectable1', label, true)
   eq(arc.selectable(label, true), true, 'clicked')
   local rowAt = firstIndex('Selectable1')
   local row = mock.calls[rowAt]
-  eq(row.args[1], label, 'ID is the full label')
+  eq(row.args[1], label, 'stable ID suffix reaches ImGui')
   eq(row.args[2], true, 'selected')
   eq(row.args[4].x, 0, 'fills the row') eq(row.args[4].y, 14 * 3, 'covers all three wrapped lines')
   local hidden = firstIndex('PushStyleColor2', 1, function(c) return c.args[1] == ui_imgui.Col_Text and c.args[2].w == 0 end)

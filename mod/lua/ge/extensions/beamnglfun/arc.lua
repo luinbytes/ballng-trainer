@@ -18,8 +18,9 @@
 -- widget fits the width it is given: labels wrap, button rows become a grid, inputs and key rows drop
 -- below their label, so nothing clips or scrolls sideways.
 --
--- arc.sidebar(items, page, collapsedPtr) returns `page, visible, nextPage`. `visible` is false when the content
+-- arc.sidebar(items, page, collapsedPtr, resetScroll) returns `page, visible, nextPage`. `visible` is false when the content
 -- child is clipped, so callers may skip drawing the page; the children stay open and arc.window closes them.
+-- Set `resetScroll` to start the scrollable content at the top on this frame.
 -- Items are {id, label, icon}; `icon` names an arc.icons glyph. With a `collapsedPtr` (BoolPtr) a toggle row at
 -- the top switches between the labeled sidebar and an icon bar; the click takes effect next frame.
 --
@@ -399,7 +400,7 @@ local function header(item)
   line(dl, origin.x, origin.y + h, origin.x + width, origin.y + h, u32(t.colors.border), 1)
 end
 
-function arc.sidebar(items, page, collapsedPtr)
+function arc.sidebar(items, page, collapsedPtr, resetScroll)
   local t = arc.theme
   local shownItem
   for _, it in ipairs(items) do if it.id == page then shownItem = it break end end
@@ -445,6 +446,7 @@ function arc.sidebar(items, page, collapsedPtr)
   local avail = im.GetContentRegionAvail()
   -- Top-level items in the content are cards and column groups, so this spacing is the card gap.
   pushVar(im.StyleVar_ItemSpacing, { t.itemGap, t.cardGap })
+  if resetScroll then im.SetNextWindowScroll(P(0, 0)) end
   local innerVisible = im.BeginChild1('##arc_content_inner', P(math.max(1, avail.x - p), math.max(1, avail.y - p)), false)
   opened(endChild)
   -- Both children and the spacing stay open for arc.window to close.
@@ -812,7 +814,7 @@ function arc.list(id, width, height, bodyFn)
 end
 
 -- One row of an arc.list; returns true when clicked. A label wider than the row wraps: the selectable
--- keeps the full label as its ID, covers the whole wrapped text, and its own one-line text is hidden
+-- uses the original label for its ImGui ID, covers the whole wrapped text, and its own one-line text is hidden
 -- under the wrapped copy drawn on top.
 function arc.selectable(text, selected)
   local x0 = im.GetCursorPosX()

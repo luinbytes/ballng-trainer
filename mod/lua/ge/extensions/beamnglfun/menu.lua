@@ -849,7 +849,7 @@ local function drawTargetList()
   forEachOtherVehicle(function(veh)
     local vid = veh:getId()
     local distance = origin and vec3(veh:getPosition()):distance(origin) or 0
-    if arc.selectable(string.format("%s  %.0f m##target%d", getVehicleLabel(veh), distance, vid), vid == autopilotTargetId) then
+    if arc.selectable(string.format("%s  %.0f m###target%d", getVehicleLabel(veh), distance, vid), vid == autopilotTargetId) then
       autopilotTargetId = vid
     end
   end)
@@ -1067,14 +1067,16 @@ local PAGES = {
   {id = "keys", label = "Keys", icon = "keys", draw = drawKeysPage},
 }
 local currentPage = PAGES[1].id
+local lastShownPage
 local isSidebarCollapsed = im.BoolPtr(false) -- session only, kept while the menu is closed
 local LAYOUT = {pages = PAGES, collapsed = isSidebarCollapsed}
 
 -- arc.sidebar draws the shown page's header; the page draws its cards below it.
 local function drawMenu(speed)
   local shownPage, visible
-  shownPage, visible, currentPage = arc.sidebar(PAGES, currentPage, isSidebarCollapsed)
+  shownPage, visible, currentPage = arc.sidebar(PAGES, currentPage, isSidebarCollapsed, currentPage ~= lastShownPage)
   if not visible then return end
+  lastShownPage = shownPage
   for _, page in ipairs(PAGES) do
     if page.id == shownPage then page.draw(speed) end
   end
@@ -1132,6 +1134,7 @@ end
 local function toggle()
   isWindowOpen[0] = not isWindowOpen[0]
   if isWindowOpen[0] then
+    lastShownPage = nil
     gravityValue[0] = core_environment.getGravity() or EARTH_GRAVITY
     simSpeedValue[0] = simTimeAuthority.get()
     timeOfDayValue[0] = getTimeOfDayHours()
