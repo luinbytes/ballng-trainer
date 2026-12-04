@@ -14,7 +14,8 @@ local grab = require("ge/extensions/beamnglfun/grab")
 local fun = require("ge/extensions/beamnglfun/fun")
 local max, floor, pi, cos, sin, random = math.max, math.floor, math.pi, math.cos, math.sin, math.random
 
-local WINDOW_TITLE = "beam.ng(l) fun"
+-- The ### suffix keeps the visible title; the new ID drops a size saved for the old layout.
+local WINDOW_TITLE = "beam.ng(l) fun###beamnglfun_menu"
 local LIST_HEIGHT = 300
 local FILTER_LENGTH = 64
 
@@ -723,6 +724,7 @@ local ROWS = {
   funMotion = {"Boost", "Jump", "Launch", "Force field"},
   funFire = {"Ignite", "Extinguish", "Explode me"},
   trickScore = {"Reset score"},
+  random = {"Random"},
   others = {"Teleport all to me", "Explode", "Fling", "Delete"},
   othersAi = {"AI: follow me", "AI: chase me", "AI: flee", "AI: stop"},
   police = {"Start a police chase", "Lose the police"},
@@ -737,53 +739,58 @@ local ROWS = {
   gpsMore = {"Drive to map GPS", "Clear stops"},
 }
 
-local function drawCarPage()
-  arc.card("Actions", function()
-    local action = arc.buttons(ROWS.carActions)
-    if action == 1 then repairPlayer()
-    elseif action == 2 then flipPlayerUpright()
-    elseif action == 3 then commands.dropPlayerAtCamera(0) end
-  end)
+-- Core controls first; Live tops the second column, so it follows them when the columns stack.
+local function drawCarPage(speed)
+  arc.columns(function()
+    arc.card("Actions", function()
+      local action = arc.buttons(ROWS.carActions)
+      if action == 1 then repairPlayer()
+      elseif action == 2 then flipPlayerUpright()
+      elseif action == 3 then commands.dropPlayerAtCamera(0) end
+    end)
 
-  arc.card("Modifiers", function()
-    drawCarCheckbox("Invincible", "invincible")
-    drawCarCheckbox("Ghost (no collisions)", "ghost")
-    drawCarCheckbox("Infinite fuel", "infiniteFuel")
-    drawCarCheckbox("Invisible", "invisible")
-    drawCarCheckbox("Fly", "fly")
-    if carFlags.fly[0] then
-      arc.text("Throttle/brake: forward/back, steer: turn, fly up/down keys: climb/descend", true)
-    end
-    drawSlider("Fly speed (m/s)", flySpeedValue, FLY_SPEED_MIN, FLY_SPEED_MAX, "%.0f", function(speed) updateCarState("flySpeed", speed) end)
-    drawSlider("Power", powerValue, POWER_MIN, POWER_MAX, "x%.2f", function(scale) updateCarState("power", scale) end)
-    drawSlider("Grip", gripValue, GRIP_MIN, GRIP_MAX, "x%.2f", function(scale) updateCarState("grip", scale) end)
-    if arc.buttons(ROWS.stockTuning) then
-      powerValue[0], gripValue[0] = 1, 1
-      carState.power, carState.grip = 1, 1
-      local veh = getPlayerVehicle(0)
-      if veh then pushCarState(veh, carState) end
-    end
-  end)
+    arc.card("Modifiers", function()
+      drawCarCheckbox("Invincible", "invincible")
+      drawCarCheckbox("Ghost (no collisions)", "ghost")
+      drawCarCheckbox("Infinite fuel", "infiniteFuel")
+      drawCarCheckbox("Invisible", "invisible")
+      drawCarCheckbox("Fly", "fly")
+      if carFlags.fly[0] then
+        arc.text("Throttle/brake: forward/back, steer: turn, fly up/down keys: climb/descend", true)
+      end
+      drawSlider("Fly speed (m/s)", flySpeedValue, FLY_SPEED_MIN, FLY_SPEED_MAX, "%.0f", function(value) updateCarState("flySpeed", value) end)
+      drawSlider("Power", powerValue, POWER_MIN, POWER_MAX, "x%.2f", function(scale) updateCarState("power", scale) end)
+      drawSlider("Grip", gripValue, GRIP_MIN, GRIP_MAX, "x%.2f", function(scale) updateCarState("grip", scale) end)
+      if arc.buttons(ROWS.stockTuning) then
+        powerValue[0], gripValue[0] = 1, 1
+        carState.power, carState.grip = 1, 1
+        local veh = getPlayerVehicle(0)
+        if veh then pushCarState(veh, carState) end
+      end
+    end)
+  end, function()
+    arc.card("Live", drawInfo, speed)
 
-  arc.card("Tricks", function()
-    drawCarCheckbox("Trick points", "tricks")
-    if carFlags.tricks[0] then
-      arc.field("Score", string.format("%d   best jump %d", trickScore, bestTrickPoints))
-      arc.field("Last", lastTrickText ~= "" and lastTrickText or "-", "accent")
-      if arc.buttons(ROWS.trickScore) then trickScore, bestTrickPoints, lastTrickText = 0, 0, "" end
-    end
-  end)
+    arc.card("Tricks", function()
+      drawCarCheckbox("Trick points", "tricks")
+      if carFlags.tricks[0] then
+        arc.field("Score", string.format("%d   best jump %d", trickScore, bestTrickPoints))
+        arc.field("Last", lastTrickText ~= "" and lastTrickText or "-", "accent")
+        if arc.buttons(ROWS.trickScore) then trickScore, bestTrickPoints, lastTrickText = 0, 0, "" end
+      end
+    end)
 
-  arc.card("Fun stuff", function()
-    local motion = arc.buttons(ROWS.funMotion)
-    if motion == 1 then core_funstuff.boost()
-    elseif motion == 2 then jumpPlayer()
-    elseif motion == 3 then core_funstuff.flingUpward()
-    elseif motion == 4 then core_funstuff.toggleForceField() end
-    local fire = arc.buttons(ROWS.funFire)
-    if fire == 1 then core_funstuff.igniteVehicle()
-    elseif fire == 2 then core_funstuff.extinguishVehicle()
-    elseif fire == 3 then core_funstuff.explodeVehicle() end
+    arc.card("Fun stuff", function()
+      local motion = arc.buttons(ROWS.funMotion)
+      if motion == 1 then core_funstuff.boost()
+      elseif motion == 2 then jumpPlayer()
+      elseif motion == 3 then core_funstuff.flingUpward()
+      elseif motion == 4 then core_funstuff.toggleForceField() end
+      local fire = arc.buttons(ROWS.funFire)
+      if fire == 1 then core_funstuff.igniteVehicle()
+      elseif fire == 2 then core_funstuff.extinguishVehicle()
+      elseif fire == 3 then core_funstuff.explodeVehicle() end
+    end)
   end)
 end
 
@@ -792,41 +799,43 @@ local GRAVITY_PRESETS = {EARTH_GRAVITY, MOON_GRAVITY, 0}
 local TIME_PRESETS = {12, 0}
 
 local function drawWorldPage()
-  arc.card("Other vehicles", function()
-    local action = arc.buttons(ROWS.others)
-    if action == 1 then teleportOthersToPlayer()
-    elseif action == 2 then explodeOthers()
-    elseif action == 3 then flingOthers()
-    elseif action == 4 then core_vehicles.removeAllExceptCurrent() end
-    local aiMode = arc.buttons(ROWS.othersAi)
-    if aiMode then setOthersAiMode(OTHERS_AI_MODES[aiMode]) end
-    local police = arc.buttons(ROWS.police)
-    if police then setPoliceChase(police == 1) end
-  end)
+  arc.columns(function()
+    arc.card("Other vehicles", function()
+      local action = arc.buttons(ROWS.others)
+      if action == 1 then teleportOthersToPlayer()
+      elseif action == 2 then explodeOthers()
+      elseif action == 3 then flingOthers()
+      elseif action == 4 then core_vehicles.removeAllExceptCurrent() end
+      local aiMode = arc.buttons(ROWS.othersAi)
+      if aiMode then setOthersAiMode(OTHERS_AI_MODES[aiMode]) end
+      local police = arc.buttons(ROWS.police)
+      if police then setPoliceChase(police == 1) end
+    end)
 
-  arc.card("Overlays", function()
-    arc.toggle("ESP: boxes and labels on other vehicles", isEspEnabled)
-    arc.toggle("Lines", isEspTracers)
-    if arc.toggle("Arrows to off-screen cars", isOffscreenShown) then hudOptions.isOffscreen = isOffscreenShown[0] end
-    if arc.toggle("Speed limit sign", isSpeedLimitShown) then hudOptions.isSpeedLimit = isSpeedLimitShown[0] end
-    arc.slider("ESP and arrow range (m)", espRangeValue, ESP_RANGE_MIN, ESP_RANGE_MAX, "%.0f")
-  end)
+    arc.card("Overlays", function()
+      arc.toggle("ESP: boxes and labels on other vehicles", isEspEnabled)
+      arc.toggle("Lines", isEspTracers)
+      if arc.toggle("Arrows to off-screen cars", isOffscreenShown) then hudOptions.isOffscreen = isOffscreenShown[0] end
+      if arc.toggle("Speed limit sign", isSpeedLimitShown) then hudOptions.isSpeedLimit = isSpeedLimitShown[0] end
+      arc.slider("ESP and arrow range (m)", espRangeValue, ESP_RANGE_MIN, ESP_RANGE_MAX, "%.0f")
+    end)
+  end, function()
+    arc.card("Gravity", function()
+      drawSlider("Gravity (m/s2)", gravityValue, GRAVITY_MIN, GRAVITY_MAX, "%.2f", setGravity)
+      local preset = arc.buttons(ROWS.gravity)
+      if preset then setGravity(GRAVITY_PRESETS[preset]) end
+    end)
 
-  arc.card("Gravity", function()
-    drawSlider("Gravity (m/s2)", gravityValue, GRAVITY_MIN, GRAVITY_MAX, "%.2f", setGravity)
-    local preset = arc.buttons(ROWS.gravity)
-    if preset then setGravity(GRAVITY_PRESETS[preset]) end
-  end)
+    arc.card("Simulation", function()
+      drawSlider("Sim speed", simSpeedValue, SIM_SPEED_MIN, SIM_SPEED_MAX, "%.2fx", setSimSpeed)
+      if arc.buttons(ROWS.simulation) then setSimSpeed(1) end
+    end)
 
-  arc.card("Simulation", function()
-    drawSlider("Sim speed", simSpeedValue, SIM_SPEED_MIN, SIM_SPEED_MAX, "%.2fx", setSimSpeed)
-    if arc.buttons(ROWS.simulation) then setSimSpeed(1) end
-  end)
-
-  arc.card("Time of day", function()
-    drawSlider("Time of day (h)", timeOfDayValue, 0, 24, "%.1f", setTimeOfDayHours)
-    local preset = arc.buttons(ROWS.timeOfDay)
-    if preset then setTimeOfDayHours(TIME_PRESETS[preset]) end
+    arc.card("Time of day", function()
+      drawSlider("Time of day (h)", timeOfDayValue, 0, 24, "%.1f", setTimeOfDayHours)
+      local preset = arc.buttons(ROWS.timeOfDay)
+      if preset then setTimeOfDayHours(TIME_PRESETS[preset]) end
+    end)
   end)
 end
 
@@ -899,83 +908,86 @@ local function drawGpsPage()
     end)
     return
   end
-  arc.card("Position", function()
-    local lat, lon = api.position()
-    arc.field("You", lat and string.format("%.5f, %.5f", lat, lon) or "-")
-    arc.field("GPS", earth.describeGps(api.gps()))
-    drawAutopilotState()
-  end)
-  arc.card("Destination", function()
-    arc.input("Latitude, longitude", coordinateText, COORDINATE_LENGTH)
-    local action = arc.buttons(ROWS.gpsDrive)
-    if action == 1 then driveEarthRoute()
-    elseif action == 2 then addEarthStop()
-    elseif action == 3 then teleportToCoordinates() end
-    drawEarthStops()
-    action = arc.buttons(ROWS.gpsMore)
-    if action == 1 then autopilot.engage("Map GPS", autopilot.buildEarthDrive, "earth")
-    elseif action == 2 then table.clear(earthStops) end
-    if earthStatus ~= "" then arc.field("Status", earthStatus, "warning") end
-    arc.text("Takes 36.5785, -118.2923, degrees-minutes-seconds, or a map link.", true)
-  end)
-  arc.card("Takeover", function()
-    if arc.toggle("Take over BeamNG.Earth autodrive", driveFlags.takeOverEarth) then syncDriveSettings() end
-    if arc.toggle("Chase camera while the autopilot drives", driveFlags.chaseCamera) then syncDriveSettings() end
-    if arc.toggle("Overtake slow cars (routes only)", driveFlags.overtake) then applyDriveSettings() end
-    if arc.toggle("Anticipate crashes (slow down, swerve harder)", driveFlags.anticipate) then applyDriveSettings() end
-    arc.text("An autodrive started from the map (M) also uses the Drive page style and Avoid cops. "
-      .. "Pressing the brake takes control back.", true)
+  arc.columns(function()
+    arc.card("Destination", function()
+      arc.input("Latitude, longitude", coordinateText, COORDINATE_LENGTH)
+      local action = arc.buttons(ROWS.gpsDrive)
+      if action == 1 then driveEarthRoute()
+      elseif action == 2 then addEarthStop()
+      elseif action == 3 then teleportToCoordinates() end
+      drawEarthStops()
+      action = arc.buttons(ROWS.gpsMore)
+      if action == 1 then autopilot.engage("Map GPS", autopilot.buildEarthDrive, "earth")
+      elseif action == 2 then table.clear(earthStops) end
+      if earthStatus ~= "" then arc.field("Status", earthStatus, "warning") end
+      arc.text("Takes 36.5785, -118.2923, degrees-minutes-seconds, or a map link.", true)
+    end)
+    arc.card("Position", function()
+      local lat, lon = api.position()
+      arc.field("You", lat and string.format("%.5f, %.5f", lat, lon) or "-")
+      arc.field("GPS", earth.describeGps(api.gps()))
+      drawAutopilotState()
+    end)
+  end, function()
+    arc.card("Takeover", function()
+      if arc.toggle("Take over BeamNG.Earth autodrive", driveFlags.takeOverEarth) then syncDriveSettings() end
+      if arc.toggle("Chase camera while the autopilot drives", driveFlags.chaseCamera) then syncDriveSettings() end
+      if arc.toggle("Overtake slow cars (routes only)", driveFlags.overtake) then applyDriveSettings() end
+      if arc.toggle("Anticipate crashes (slow down, swerve harder)", driveFlags.anticipate) then applyDriveSettings() end
+      arc.text("An autodrive started from the map (M) also uses the Drive page style and Avoid cops. "
+        .. "Pressing the brake takes control back.", true)
+    end)
   end)
 end
 
 local function drawDrivePage()
-  arc.card("Autopilot", function()
-    drawAutopilotState()
-    if autopilot.state() then
-      if arc.buttons(ROWS.autopilotOn) then autopilot.stop() end
-    elseif autopilot.canResume() then
-      if arc.buttons(ROWS.autopilotOff) then autopilot.toggle() end
-    end
-  end)
+  arc.columns(function()
+    -- Starting a drive comes first; its state and the stop or resume button follow.
+    arc.card("Autopilot", function()
+      drawModeRow(MODE_ROWS.destination)
+      drawModeRow(MODE_ROWS.roaming)
+      drawAutopilotState()
+      if autopilot.state() then
+        if arc.buttons(ROWS.autopilotOn) then autopilot.stop() end
+      elseif autopilot.canResume() then
+        if arc.buttons(ROWS.autopilotOff) then autopilot.toggle() end
+      end
+    end)
 
-  arc.card("Target vehicle", function()
-    arc.list("targets", nil, TARGET_LIST_HEIGHT, drawTargetList)
-    drawModeRow(MODE_ROWS.target)
-  end)
+    arc.card("Target vehicle", function()
+      arc.list("targets", nil, TARGET_LIST_HEIGHT, drawTargetList)
+      drawModeRow(MODE_ROWS.target)
+    end)
+  end, function()
+    arc.card("Driving style", function()
+      drawSlider("Aggression", aggressionValue, AGGRESSION_MIN, AGGRESSION_MAX, "%.2f", applyDriveSettings)
+      if arc.toggle("Follow posted limits", driveFlags.followPostedLimits) then applyDriveSettings() end
+      if driveFlags.followPostedLimits[0] then
+        drawSlider("Speed (% of posted limit)", limitPercentValue, LIMIT_PERCENT_MIN, LIMIT_PERCENT_MAX, "%.0f%%", applyDriveSettings)
+      end
+      drawSlider("Speed cap (km/h, 0 = none)", speedLimitValue, 0, SPEED_LIMIT_MAX, "%.0f", applyDriveSettings)
+      if arc.toggle("Drive in lane", driveFlags.driveInLane) then applyDriveSettings() end
+      if arc.toggle("Avoid cars", driveFlags.avoidCars) then applyDriveSettings() end
+      if arc.toggle(AVOID_COPS_LABEL, driveFlags.avoidCops) then applyDriveSettings() end
+    end)
 
-  arc.card("Modes", function()
-    drawModeRow(MODE_ROWS.destination)
-    drawModeRow(MODE_ROWS.roaming)
-  end)
-
-  arc.card("Driving style", function()
-    drawSlider("Aggression", aggressionValue, AGGRESSION_MIN, AGGRESSION_MAX, "%.2f", applyDriveSettings)
-    if arc.toggle("Follow posted limits", driveFlags.followPostedLimits) then applyDriveSettings() end
-    if driveFlags.followPostedLimits[0] then
-      drawSlider("Speed (% of posted limit)", limitPercentValue, LIMIT_PERCENT_MIN, LIMIT_PERCENT_MAX, "%.0f%%", applyDriveSettings)
-    end
-    drawSlider("Speed cap (km/h, 0 = none)", speedLimitValue, 0, SPEED_LIMIT_MAX, "%.0f", applyDriveSettings)
-    if arc.toggle("Drive in lane", driveFlags.driveInLane) then applyDriveSettings() end
-    if arc.toggle("Avoid cars", driveFlags.avoidCars) then applyDriveSettings() end
-    if arc.toggle(AVOID_COPS_LABEL, driveFlags.avoidCops) then applyDriveSettings() end
-  end)
-
-  arc.card("Track", function()
-    local action = arc.buttons(isRecordingTrack and ROWS.trackRecording or ROWS.trackIdle)
-    if action == 1 then
-      setTrackRecording(not isRecordingTrack)
-    elseif action == 2 then
-      autopilot.engage("Race track", function() return buildTrackCommand(trackPoints) end)
-    elseif action == 3 then
-      raceTrackWithOthers()
-    end
-    if isRecordingTrack or #trackPoints > 0 then
-      arc.field("Track", string.format("%d points, %s", #trackPoints, isTrackLoop() and "loop" or "open"))
-    end
-    if isRecordingTrack then
-      arc.text("Drive the track; end near the start to make a loop.", true)
-    end
-    arc.slider("Laps (loops only)", lapsValue, 1, LAPS_MAX, "%.0f")
+    arc.card("Track", function()
+      local action = arc.buttons(isRecordingTrack and ROWS.trackRecording or ROWS.trackIdle)
+      if action == 1 then
+        setTrackRecording(not isRecordingTrack)
+      elseif action == 2 then
+        autopilot.engage("Race track", function() return buildTrackCommand(trackPoints) end)
+      elseif action == 3 then
+        raceTrackWithOthers()
+      end
+      if isRecordingTrack or #trackPoints > 0 then
+        arc.field("Track", string.format("%d points, %s", #trackPoints, isTrackLoop() and "loop" or "open"))
+      end
+      if isRecordingTrack then
+        arc.text("Drive the track; end near the start to make a loop.", true)
+      end
+      arc.slider("Laps (loops only)", lapsValue, 1, LAPS_MAX, "%.0f")
+    end)
   end)
 end
 
@@ -1005,14 +1017,12 @@ local function drawSpawnPage()
     local filter = ffi.string(filterText)
     if filter ~= appliedFilter then applyFilter(filter) end
     arc.toggle("Replace current vehicle", isReplacing)
-    if arc.button("Random") then spawnRandom() end
+    if arc.buttons(ROWS.random) then spawnRandom() end
   end)
 
   arc.card("Vehicles", function()
-    local halfWidth = arc.availWidth() * 0.5 - 4
-    arc.list("models", halfWidth, LIST_HEIGHT, drawModelList)
-    arc.sameLine()
-    arc.list("configs", nil, LIST_HEIGHT, drawConfigList)
+    arc.columns(function() arc.list("models", nil, LIST_HEIGHT, drawModelList) end,
+      function() arc.list("configs", nil, LIST_HEIGHT, drawConfigList) end)
   end)
 end
 
@@ -1035,54 +1045,38 @@ local function drawKeysPage()
     local controls = getKeyboardControls()
     for _, entry in ipairs(BINDABLE_ACTIONS) do
       local isCapturing = capturingAction == entry.action
-      if arc.button((isCapturing and "Press a key..." or "Change") .. "###" .. entry.action) then
+      if arc.keybind(entry.label, controls[entry.action], isCapturing, entry.action) then
         capturingAction = isCapturing and nil or entry.action
         keyStatus = ""
       end
-      arc.sameLine()
-      arc.text(entry.label .. ": " .. (controls[entry.action] or "unbound"))
     end
-    arc.text(keyStatus)
+    if keyStatus ~= "" then arc.text(keyStatus) end
     arc.text("Escape cancels. The pressed key also triggers its current game action.", true)
     arc.text("Grab aims with the camera at any distance and pulls the vehicle in front of it; Throw launches it.", true)
     arc.text("Other devices: Options > Controls > Bindings, entries named \"beam.ng(l) fun: ...\".", true)
   end)
 end
 
--- rows: the widest rows of each page, for the minimum window width. lines and fixed: the page height in
--- arc rows plus list pixels, for the default size. tests/menu_spec.lua checks both against what each page draws.
 local PAGES = {
-  {id = "car", label = "Car", icon = "car", draw = drawCarPage, lines = 29,
-    rows = {ROWS.carActions, ROWS.funMotion, ROWS.funFire, {slider = "Fly speed (m/s)"}}},
-  {id = "drive", label = "Drive", icon = "drive", draw = drawDrivePage, lines = 28, fixed = TARGET_LIST_HEIGHT + 6,
-    rows = {MODE_ROWS.target.labels, MODE_ROWS.destination.labels, ROWS.trackRecording,
-      {slider = "Speed cap (km/h, 0 = none)"}, {slider = "Speed (% of posted limit)"}, {toggle = AVOID_COPS_LABEL}}},
-  -- Measured with the BeamNG.Earth level loaded, the autopilot off, and no stops; each stop adds a line.
-  {id = "gps", label = "GPS", icon = "gps", draw = drawGpsPage, lines = 22,
-    rows = {ROWS.gpsDrive, ROWS.gpsMore, {toggle = "Take over BeamNG.Earth autodrive"}}},
-  {id = "world", label = "World", icon = "world", draw = drawWorldPage, lines = 29,
-    rows = {ROWS.others, ROWS.othersAi, ROWS.police, {toggle = "ESP: boxes and labels on other vehicles"}}},
-  {id = "fun", label = "Fun", icon = "fun", draw = drawFunPage, lines = 26,
-    rows = {fun.ROWS.timeEffects, fun.ROWS.teardown, fun.ROWS.weather, {slider = fun.LABELS.dayLength}}},
-  {id = "spawn", label = "Spawn", icon = "spawn", draw = drawSpawnPage, lines = 12, fixed = LIST_HEIGHT + 6,
-    rows = {{toggle = "Replace current vehicle"}}},
-  {id = "keys", label = "Keys", icon = "keys", draw = drawKeysPage, lines = 19,
-    rows = {{"Press a key..."}}},
+  {id = "car", label = "Car", icon = "car", draw = drawCarPage},
+  {id = "drive", label = "Drive", icon = "drive", draw = drawDrivePage},
+  {id = "gps", label = "GPS", icon = "gps", draw = drawGpsPage},
+  {id = "world", label = "World", icon = "world", draw = drawWorldPage},
+  {id = "fun", label = "Fun", icon = "fun", draw = drawFunPage},
+  {id = "spawn", label = "Spawn", icon = "spawn", draw = drawSpawnPage},
+  {id = "keys", label = "Keys", icon = "keys", draw = drawKeysPage},
 }
 local currentPage = PAGES[1].id
 local isSidebarCollapsed = im.BoolPtr(false) -- session only, kept while the menu is closed
 local LAYOUT = {pages = PAGES, collapsed = isSidebarCollapsed}
 
+-- arc.sidebar draws the shown page's header; the page draws its cards below it.
 local function drawMenu(speed)
   local shownPage, visible
   shownPage, visible, currentPage = arc.sidebar(PAGES, currentPage, isSidebarCollapsed)
   if not visible then return end
   for _, page in ipairs(PAGES) do
-    if page.id == shownPage then
-      arc.header(page.label)
-      arc.card("Live", drawInfo, speed)
-      page.draw()
-    end
+    if page.id == shownPage then page.draw(speed) end
   end
 end
 

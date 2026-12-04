@@ -95,29 +95,16 @@ local function windowSizes()
   return min, mock.calls[sizeAt].args[1], max
 end
 
-case('window sizes come from the widest declared row and the tallest page', function()
+case('window opens at the reference size and never narrower than the sidebar plus the minimum content', function()
   local t = arc.theme
-  -- Mock metrics: 7 px per character, frame height 22, font 14. Row: 'Go' + 'Stop' buttons and a gap.
-  local rowW = (2 * 7 + 20) + t.itemGap + (4 * 7 + 20)
-  local chromeW = 4 * t.padding + t.scrollbarSize + 2
-  local chromeH = 22 + 2 * t.padding + 2
   window(function() end)
   local min, default, max = windowSizes()
-  eq(min.x, t.sidebarWidth + chromeW + rowW, 'min width')
-  eq(min.y, chromeH + t.headerHeight + 2 * t.spacing + 22 + t.spacing, 'min height: header and one row')
-  eq(default.x, min.x, 'default width')
-  eq(default.y, chromeH + t.headerHeight + 2 * t.spacing + 10 * (22 + t.spacing) + 100, 'default height')
-  eq(max.x, default.x * 1.6) eq(max.y, default.y * 1.6)
-  local slider = { id = 'b', rows = { { slider = 'Longer slider label' } } }
-  local toggle = { id = 'c', rows = { { toggle = string.rep('x', 50) } } }
-  mock.reset()
-  window(function() end, { pages = { PAGE, slider, toggle } })
-  min = windowSizes()
-  eq(min.x, t.sidebarWidth + chromeW + 50 * 7 + t.itemGap + 22, 'widest is the toggle row')
-  mock.reset()
-  window(function() end, { pages = { PAGE, slider } })
-  min = windowSizes()
-  eq(min.x, t.sidebarWidth + chromeW + 19 * 7 + t.itemGap + t.fieldWidth, 'slider row')
+  eq(default.x, 880, 'default width') eq(default.y, 600, 'default height')
+  -- Mock metrics: frame height 22. Sidebar, content insets and border, minimum content.
+  eq(min.x, t.sidebarWidth + 2 * t.padding + 2 + t.minContentWidth, 'min width')
+  eq(min.y, 22 + 2 + t.headerHeight + 2 * t.padding + 3 * (22 + t.rowGap), 'min height: header and three rows')
+  eq(max.x, 880 * 1.6) eq(max.y, 600 * 1.6)
+  balanced()
 end)
 
 case('window sizes follow the sidebar state and stay inside a small display', function()
@@ -129,7 +116,7 @@ case('window sizes follow the sidebar state and stay inside a small display', fu
   window(function() end, { pages = { PAGE }, collapsed = collapsed })
   local narrow, default = windowSizes()
   eq(expanded.x - narrow.x, arc.theme.sidebarWidth - arc.theme.iconBarWidth, 'collapsed minimum')
-  eq(default.x, expanded.x, 'default uses the expanded sidebar')
+  eq(default.x, 880, 'default ignores the sidebar state')
   mock.reset()
   mock.script('GetMainViewport', { Size = { x = 300, y = 200 } })
   window(function() end, { pages = { PAGE } })
@@ -311,8 +298,11 @@ case('releasing a toggle label changes the pointer once', function()
   mock.script('InvisibleButton', true)
   eq(arc.toggle('On', p), true, 'label release reports changed')
   eq(p[0], true, 'label click flips the pointer')
-  eq(mock.calls[firstIndex('SetCursorScreenPos')].args[1], origin, 'hit box starts at the label')
-  eq(mock.calls[firstIndex('InvisibleButton')].args[2], size, 'hit box matches the label size')
+  local start = mock.calls[firstIndex('SetCursorScreenPos')].args[1]
+  eq(start.x, 20, 'hit box starts at the label') eq(start.y, 0, 'hit box starts at the row top')
+  -- The hit box covers the row up to the switch, down to the label's bottom (35 + 14), at least one frame high.
+  local hit = mock.calls[firstIndex('InvisibleButton')].args[2]
+  eq(hit.x, 400 - 32 - arc.theme.itemGap, 'hit box width') eq(hit.y, 49, 'hit box height')
   eq(arc.toggle('On', p), false, 'next frame is unchanged')
   eq(p[0], true)
   balanced()
@@ -382,28 +372,50 @@ case('slider reports changed and released separately', function()
   balanced()
 end)
 
-case('slider draws its value beside the grab, not under it', function()
+case('slider puts the label and value above a full-width slim track', function()
   local p = ptr(-9.81)
-  window(function() arc.card('C', function()
-    arc.slider('Gravity', p, -20, 20, 'x%.2f')
-  end) end)
+  window(function() arc.slider('Gravity', p, -20, 20, 'x%.2f') end)
   local slider = firstIndex('SliderFloat')
   eq(mock.calls[slider].args[5], '', 'slider frame shows no value text')
-  local text = firstIndex('TextUnformatted', 1, function(c) return c.args[1] == 'x-9.81' end)
-  assert(text and text < slider, 'value text drawn with the caller format before the slider')
-  -- Value column fits the widest of min, max, current ('x-20.00' = 7 chars * 7 px); the slider gets the rest.
-  local valueW, gap = 7 * 7, arc.theme.itemGap
-  eq(mock.calls[firstIndex('SetNextItemWidth')].args[1], arc.theme.fieldWidth - valueW - gap, 'slider width')
-  local setX = firstIndex('SetCursorPosX')
-  assert(setX and setX < text, 'value text positioned before drawing')
-  eq(mock.calls[setX].args[1], valueW - 6 * 7, 'value text right-aligned in its column')
-  local widest = arc._measure()
-  eq(widest, 7 * 7 + arc.theme.itemGap + arc.theme.fieldWidth, 'row width unchanged by the value column')
+  local label = firstIndex('TextUnformatted', 1, function(c) return c.args[1] == 'Gravity' end)
+  local value = firstIndex('TextUnformatted', 1, function(c) return c.args[1] == 'x-9.81' end)
+  assert(label and value and label < value and value < slider, 'label, then value, then the track')
+  eq(mock.calls[firstIndex('SetCursorPosX', label)].args[1], 400 - 6 * 7, 'value right-aligned')
+  local valueColor = mock.calls[value - 1]
+  eq(valueColor.name, 'PushStyleColor2') eq(valueColor.args[2].x, arc.theme.colors.muted[1], 'value muted')
+  eq(mock.calls[firstIndex('SetNextItemWidth')].args[1], 400, 'track fills the row')
+  local grab = firstIndex('PushStyleVar1', 1, function(c) return c.args[1] == ui_imgui.StyleVar_GrabMinSize end)
+  assert(grab and grab < slider, 'grab size set for the slider')
+  local track = firstIndex('ImDrawList_AddRectFilled', value)
+  local knob = firstIndex('ImDrawList_AddCircleFilled', value)
+  assert(track and knob and track < slider and knob < slider, 'track and grab drawn under the slider')
+  -- Grab at 27% of the usable length between 2 px padding and half a grab on each side.
+  local x1, x2 = 2 + 6, 400 - 2 - 6
+  local expected = x1 + (-9.81 + 20) / 40 * (x2 - x1)
+  assert(math.abs(mock.calls[knob].args[2].x - expected) < 1e-9, 'grab position ' .. mock.calls[knob].args[2].x)
   balanced()
   mock.reset()
   p[0] = 1
   arc.slider('Gravity', p, 0, 5)
   assert(firstIndex('TextUnformatted', 1, function(c) return c.args[1] == '1.00' end), 'default format %.2f')
+end)
+
+case('slider grab lights up on the frame after it is hovered', function()
+  -- The grab color is the third GetColorU322 of the slider (track, fill, grab).
+  local function colors()
+    local list = {}
+    for _, c in ipairs(mock.calls) do if c.name == 'GetColorU322' then list[#list + 1] = c.args[1].x end end
+    return list
+  end
+  window(function() arc.slider('Hot', ptr(1), 0, 2) end)
+  eq(colors()[3], arc.theme.colors.accent[1], 'idle grab')
+  mock.reset()
+  mock.script('IsItemHovered', true)
+  window(function() arc.slider('Hot', ptr(1), 0, 2) end)
+  mock.reset()
+  window(function() arc.slider('Hot', ptr(1), 0, 2) end)
+  eq(colors()[3], arc.theme.colors.accentHover[1], 'hovered grab')
+  balanced()
 end)
 
 case('slider rounds the stored value to the format precision and clamps it', function()
@@ -436,14 +448,20 @@ case('slider rounds the stored value to the format precision and clamps it', fun
   balanced()
 end)
 
-case('input edits the caller buffer and fills the row', function()
+case('input edits the caller buffer and fills the row, or drops below a wide label', function()
   local buf = ffi.new('char[16]')
   mock.script('InputText', function(id, b, size) eq(id, '##Filter') eq(size, 16) ffi.copy(b, 'etk') return true end)
   eq(arc.input('Filter', buf, 16), true)
   eq(ffi.string(buf), 'etk')
-  -- avail 400 - padding = right edge 388; label 'Filter' is 42 px + 8 gap.
-  eq(mock.calls[firstIndex('SetNextItemWidth')].args[1], 400 - arc.theme.padding - (6 * 7 + 8), 'input width')
+  -- Label 'Filter' is 42 px + 8 gap.
+  eq(mock.calls[firstIndex('SetNextItemWidth')].args[1], 400 - (6 * 7 + 8), 'input width')
+  eq(mock.counts.SameLine, 1, 'field beside the label')
   eq(arc.input('Filter', buf, 16), false)
+  mock.reset()
+  mock.region.x = 150
+  arc.input('Filter', buf, 16)
+  eq(mock.calls[firstIndex('SetNextItemWidth')].args[1], 150, 'field on its own line')
+  eq(mock.counts.SameLine, nil, 'no SameLine when stacked')
   balanced()
 end)
 
@@ -456,38 +474,24 @@ case('row hides the ID suffix and keys the control by the full label', function(
   end
 end)
 
-case('button returns clicked and keeps the label as given', function()
-  eq(arc.button('Go'), false)
-  mock.script('Button', true)
-  eq(arc.button('Press a key...###act'), true)
-  local second = mock.calls[firstIndex('Button', firstIndex('Button') + 1)]
-  eq(second.args[1], 'Press a key...###act')
-  eq(second.args[2], nil, 'sized to the label')
-end)
-
-case('list pushes a 1 px border for its child and pops it', function()
+case('list pushes a 1 px border and compact padding for its child and pops them', function()
   window(function() arc.list('models', 120, 300, function() end) end)
   local beginAt = firstIndex('BeginChild1')
   local pushAt = firstIndex('PushStyleVar1', 1, function(c)
     return c.args[1] == ui_imgui.StyleVar_ChildBorderSize and c.args[2] == 1
   end)
   assert(pushAt and pushAt < beginAt, 'pushes a 1 px border before BeginChild1')
-  local endAt = firstIndex('EndChild', beginAt)
-  eq(mock.calls[endAt + 1].name, 'PopStyleVar')
-  eq(mock.calls[endAt + 1].args[1], 1)
+  local padAt = firstIndex('PushStyleVar2', pushAt, function(c) return c.args[1] == ui_imgui.StyleVar_WindowPadding end)
+  assert(padAt and padAt < beginAt, 'compact padding')
+  eq(mock.calls[padAt].args[2].x, arc.theme.spacing)
   balanced()
-end)
-
-case('sameLine puts the next widget on the current row', function()
-  arc.button('a') arc.sameLine() arc.button('b')
-  eq(mock.calls[firstIndex('Button') + 1].name, 'SameLine')
 end)
 
 case('buttons fill the row with equal widths and return the clicked index', function()
   local labels = { 'Go', 'Stop', 'Wait' }
   mock.scriptLabel('Button', 'Stop', true)
   eq(arc.buttons(labels), 2, 'clicked index')
-  local width = math.floor((400 - arc.theme.padding - 2 * arc.theme.itemGap) / 3)
+  local width = math.floor((400 - 2 * arc.theme.itemGap) / 3)
   local sizes, sameLines = {}, 0
   for _, c in ipairs(mock.calls) do
     if c.name == 'Button' then sizes[#sizes + 1] = c.args[2].x end
@@ -499,11 +503,28 @@ case('buttons fill the row with equal widths and return the clicked index', func
   eq(arc.buttons(labels), nil, 'nothing clicked')
 end)
 
-case('buttons fall back to label widths when equal widths would cut a label', function()
-  arc.buttons({ 'A', string.rep('x', 40) })
-  for _, c in ipairs(mock.calls) do
-    if c.name == 'Button' then eq(c.args[2].x, 0, 'sized to the label') end
+case('buttons wrap into an even grid that never exceeds the row', function()
+  local function layout(labels, width)
+    mock.reset()
+    mock.region.x = width
+    arc.buttons(labels)
+    local sizes, sameLines = {}, 0
+    for _, c in ipairs(mock.calls) do
+      if c.name == 'Button' then sizes[#sizes + 1] = c.args[2].x end
+      if c.name == 'SameLine' then sameLines = sameLines + 1 end
+    end
+    for _, w in ipairs(sizes) do assert(w <= width, 'button ' .. w .. ' wider than the row ' .. width) end
+    return sizes, sameLines
   end
+  local labels = { 'Teleport all to me', 'Explode', 'Fling', 'Delete' } -- widest 18 * 7 + 20 = 146
+  local sizes, sameLines = layout(labels, 300)
+  eq(sameLines, 2, 'two rows of two') eq(sizes[1], math.floor((300 - 8) / 2), '2 x 2 widths')
+  sizes, sameLines = layout(labels, 120)
+  eq(sameLines, 0, 'one per row when even one label does not fit') eq(sizes[1], 120, 'full row')
+  sizes, sameLines = layout(labels, 700)
+  eq(sameLines, 3, 'one row when all fit')
+  sizes, sameLines = layout({ 'A', 'B', 'C', 'D', 'E' }, 700)
+  eq(sameLines, 4, 'short labels stay on one row')
 end)
 
 case('field draws a muted label and a right-aligned value in its tone, wrapping a long value', function()
@@ -514,13 +535,12 @@ case('field draws a muted label and a right-aligned value in its tone, wrapping 
   for _, c in ipairs(mock.calls) do if c.name == 'PushStyleColor2' then colors[#colors + 1] = c.args[2].x end end
   eq(colors[1], arc.theme.colors.muted[1], 'muted label')
   eq(colors[2], arc.theme.colors.accent[1], 'value tone')
-  local sameLine = mock.calls[firstIndex('SameLine')]
-  eq(sameLine.args[1], 400 - arc.theme.padding - #'Roam' * 7, 'value pinned to the right edge')
+  eq(mock.calls[firstIndex('SetCursorPosX')].args[1], 400 - #'Roam' * 7, 'value pinned to the right edge')
   balanced()
   mock.reset()
   arc.field('Status', string.rep('long ', 20))
   eq(mock.counts.SameLine, nil, 'a long value wraps onto its own line')
-  eq(mock.calls[firstIndex('PushTextWrapPos')].args[1], 400 - arc.theme.padding, 'wraps at the right padding')
+  eq(mock.calls[firstIndex('PushTextWrapPos')].args[1], 400, 'wraps at the row edge')
   eq(mock.calls[firstIndex('PushStyleColor2', firstIndex('TextUnformatted'))].args[2].x, arc.theme.colors.text[1], 'default tone')
   balanced()
 end)
@@ -529,7 +549,7 @@ case('text is drawn unformatted, wrapped, and optionally muted', function()
   arc.text('100% done %s')
   eq(mock.counts.Text, nil, 'no printf text call')
   eq(mock.calls[firstIndex('TextUnformatted')].args[1], '100% done %s')
-  eq(mock.calls[firstIndex('PushTextWrapPos')].args[1], 400 - arc.theme.padding, 'wraps at the right padding')
+  eq(mock.calls[firstIndex('PushTextWrapPos')].args[1], 400, 'wraps at the row edge')
   eq(mock.counts.PushStyleColor2, nil, 'plain text keeps the color')
   arc.text('m', true)
   eq(mock.counts.PushStyleColor2, 1)
@@ -547,7 +567,7 @@ case('list opens a bordered child and draws rows only when visible', function()
   arc.list('configs', nil, 300, function() drawn = drawn + 1 end)
   eq(drawn, 1, 'clipped list skips rows')
   eq(mock.calls[firstIndex('BeginChild1', 3, function(x) return x.args[1] == 'configs' end)].args[2].x,
-    400 - arc.theme.padding, 'nil width fills to the padding')
+    400, 'nil width fills the row')
   eq(mock.counts.EndChild, 2)
   balanced()
 end)
@@ -748,19 +768,99 @@ case('unwind: error inside an icon bar tooltip and inside an icon', function()
   expectUnwind(function() arc.sidebar(ITEMS, 'car', ptr(true)) end)
 end)
 
-case('measure counts rows, lines, and list heights but not list rows', function()
-  window(function()
-    arc.card('C', function()
-      arc.button('Go') arc.sameLine() arc.button('Stop')
-      arc.toggle('Toggle', ptr(false))
-      arc.list('l', nil, 50, function() arc.selectable('a very long list row label', false) end)
-      arc.text('x')
+case('columns split the width 9 apart and stack below the minimum column width', function()
+  local t = arc.theme
+  local function draw(width)
+    mock.reset()
+    mock.region.x = width
+    local order = {}
+    window(function()
+      arc.columns(function(tag) order[#order + 1] = 'L' .. tag arc.card('A', function() end) end,
+        function(tag) order[#order + 1] = 'R' .. tag arc.card('B', function() end) end, 1)
     end)
+    balanced()
+    return table.concat(order, ',')
+  end
+  eq(draw(700), 'L1,R1', 'both columns get the arguments')
+  local w = math.floor((700 - t.cardGap) / 2)
+  eq(mock.counts.BeginGroup, 4, 'two column groups and two card groups')
+  eq(mock.calls[firstIndex('SetCursorPosX')].args[1], w + t.cardGap, 'right column starts one gap after the left')
+  -- The left card is exactly one column wide (mock cursor x is 0).
+  local fill = mock.calls[firstIndex('ImDrawList_AddRectFilled')]
+  eq(fill.args[3].x - fill.args[2].x, w, 'card width is the column width')
+  eq(draw(2 * t.columnMin + t.cardGap - 1), 'L1,R1', 'narrow still draws both')
+  eq(mock.counts.BeginGroup, 2, 'stacked: only the card groups')
+  eq(mock.counts.SetCursorPosX, nil, 'stacked: no column offset')
+end)
+
+case('card has a text-colored title strip, a divider, and compact body rows', function()
+  local t = arc.theme
+  window(function() arc.card('Card', function() arc.toggle('A', ptr(true)) end) end)
+  local title = mock.calls[firstIndex('TextColored')]
+  eq(title.args[1].x, t.colors.text[1], 'title in the text color, not the accent') eq(title.args[3], 'Card')
+  local body = firstIndex('PushStyleVar2', 1, function(c)
+    return c.args[1] == ui_imgui.StyleVar_ItemSpacing and c.args[2].y == t.rowGap
   end)
-  local widest, lines, fixed = arc._measure()
-  eq(widest, (2 * 7 + 20) + arc.theme.itemGap + (4 * 7 + 20), 'button row is widest')
-  eq(lines, 2 + 1 + 1 + 1, 'card, button row, toggle, text')
-  eq(fixed, 50 + arc.theme.spacing, 'list height')
+  assert(body and body < firstIndex('Checkbox'), 'body rows use the compact row gap')
+  local headerH = 22 + 2 * t.cardHeaderPadding
+  local divider = firstIndex('ImDrawList_AddLine', 1, function(c) return c.args[2].y == headerH and c.args[3].y == headerH end)
+  assert(divider, 'divider under the title strip')
+  eq(mock.calls[divider].args[3].x - mock.calls[divider].args[2].x, 400, 'divider spans the card')
+  balanced()
+end)
+
+case('toggle draws an accent switch over a hidden checkbox and wraps a long label', function()
+  local t = arc.theme
+  local function fills()
+    local list = {}
+    for i, c in ipairs(mock.calls) do
+      if c.name == 'ImDrawList_AddRectFilled' then list[#list + 1] = mock.calls[i - 1].args[1].x end
+    end
+    return list
+  end
+  arc.toggle('On', ptr(true))
+  eq(fills()[1], t.colors.accent[1], 'on: accent pill')
+  local hidden = firstIndex('PushStyleColor2', 1, function(c) return c.args[1] == ui_imgui.Col_CheckMark end)
+  assert(hidden and hidden < firstIndex('Checkbox'), 'check mark hidden')
+  eq(mock.calls[hidden].args[2].w, 0, 'transparent')
+  -- The checkbox sits centered under the 32 px switch at the right edge.
+  eq(mock.calls[firstIndex('SetCursorPosX')].args[1], 400 - (32 + 22) / 2, 'checkbox under the switch')
+  mock.reset()
+  arc.toggle('Off', ptr(false))
+  eq(fills()[1], t.colors.surfaceHover[1], 'off: neutral pill')
+  mock.reset()
+  arc.toggle(string.rep('long ', 30), ptr(false))
+  eq(mock.calls[firstIndex('PushTextWrapPos')].args[1], 400 - 32 - t.itemGap, 'label wraps before the switch')
+  balanced()
+end)
+
+case('key binding row shows key caps and a fixed-width button, and stacks when narrow', function()
+  local t = arc.theme
+  local function caps()
+    local list = {}
+    for _, c in ipairs(mock.calls) do if c.name == 'ImDrawList_AddText1' then list[#list + 1] = c.args[4] end end
+    return table.concat(list, ',')
+  end
+  mock.scriptLabel('Button', 'Change###act', true)
+  eq(arc.keybind('Toggle menu', 'shift f1', false, 'act'), true, 'clicked')
+  eq(caps(), 'Shift,F1', 'one cap per key')
+  local idleW = mock.calls[firstIndex('Button')].args[2].x
+  eq(mock.counts.SameLine, 2, 'label, caps, and button on one row')
+  balanced()
+  mock.reset()
+  eq(arc.keybind('Toggle menu', nil, true, 'act'), false)
+  eq(caps(), 'unbound')
+  local button = mock.calls[firstIndex('Button')]
+  eq(button.args[1], 'Press a key...###act') eq(button.args[2].x, idleW, 'same width while capturing')
+  local accent = firstIndex('PushStyleColor2', 1, function(c) return c.args[2].x == t.colors.accent[1] end)
+  assert(accent and accent < firstIndex('Button'), 'capturing label in the accent color')
+  balanced()
+  mock.reset()
+  mock.region.x = 200
+  arc.keybind('Autopilot stop / resume', 'ctrl shift f12', false, 'act')
+  eq(mock.calls[firstIndex('PushTextWrapPos')].args[1], 200, 'stacked label uses the row')
+  eq(mock.counts.SameLine, 1, 'controls on their own line')
+  balanced()
 end)
 
 case('sidebar rows are inset by the theme padding', function()
@@ -779,18 +879,21 @@ case('sidebar rows are inset by the theme padding', function()
   eq(mock.calls[child].args[2].x, arc.theme.sidebarWidth, 'sidebar width')
 end)
 
-case('content region is inset by the theme padding', function()
-  local pad = arc.theme.padding
+case('content region is inset by the theme padding below the fixed header', function()
+  local t = arc.theme
+  local pad = t.padding
   sidebar({ { id = 'a', label = 'A' } })
   local outer = firstIndex('BeginChild1', 1, function(c) return c.args[1] == '##arc_content' end)
-  local pos = firstIndex('SetCursorPos', outer)
   local inner = firstIndex('BeginChild1', outer + 1, function(c) return c.args[1] == '##arc_content_inner' end)
+  local pos = firstIndex('SetCursorPos', outer, function(c) return c.args[1].y == t.headerHeight + pad end)
   assert(pos and inner and pos < inner, 'inner child opens after cursor offset')
   eq(mock.calls[pos].args[1].x, pad, 'left padding')
-  eq(mock.calls[pos].args[1].y, pad, 'top padding')
   local size = mock.calls[inner].args[2]
   eq(size.x, 400 - pad, 'right padding (avail.x - pad)')
   eq(size.y, 300 - pad, 'bottom padding (avail.y - pad)')
+  local gap = firstIndex('PushStyleVar2', outer, function(c) return c.args[1] == ui_imgui.StyleVar_ItemSpacing end)
+  assert(gap and gap < inner, 'card gap set for the content')
+  eq(mock.calls[gap].args[2].y, t.cardGap, 'cards 9 apart')
 end)
 
 case('window closes sidebar content children', function()
@@ -799,12 +902,25 @@ case('window closes sidebar content children', function()
   balanced()
 end)
 
-case('header draws the title unformatted; card passes its arguments', function()
-  arc.header('50% Page')
-  eq(mock.calls[firstIndex('TextUnformatted')].args[1], '50% Page')
+case('sidebar draws the shown page title and icon in a fixed header outside the scrolling child', function()
+  local items = { { id = 'a', label = '50% Page', icon = 'car' }, { id = 'b', label = 'B', icon = 'keys' } }
+  sidebar(items, 'a')
+  local inner = firstIndex('BeginChild1', 1, function(c) return c.args[1] == '##arc_content_inner' end)
+  local title = firstIndex('TextUnformatted', 1, function(c) return c.child == '##arc_content' end)
+  assert(title and title < inner, 'title drawn before the scrolling child')
+  eq(mock.calls[title].args[1], '50% Page', 'title unformatted')
+  local rule = firstIndex('ImDrawList_AddLine', 1, function(c)
+    return c.child == '##arc_content' and c.args[2].y == arc.theme.headerHeight
+  end)
+  assert(rule and rule < inner, 'rule under the header')
+  mock.reset()
+  sidebar(items, 'gone')
+  eq(mock.calls[firstIndex('TextUnformatted', 1, function(c) return c.child == '##arc_content' end)].args[1], '50% Page',
+    'unknown page shows the first title')
   local got
+  mock.reset()
   arc.card('Card', function(v) got = v end, 7)
-  eq(got, 7)
+  eq(got, 7, 'card passes its arguments')
   balanced()
 end)
 
@@ -850,20 +966,23 @@ end)
 case('mock defines every name arc.lua uses', function()
   -- Exercise the full surface so an undefined mock name errors.
   mock.script('IsItemHovered', true)
+  mock.region.x = 800
   arc.window('T', ptr(true), LAYOUT, function()
     arc.sidebar(ITEMS, 'car', ptr(true))
     arc.sidebar(ITEMS, 'car', ptr(false))
-    arc.header('H')
-    arc.card('C', function()
-      arc.toggle('t', ptr(true))
-      arc.slider('s', ptr(0), 0, 1)
-      arc.input('i', ffi.new('char[8]'), 8)
-      arc.button('b')
-      arc.sameLine()
-      arc.text('x')
-      arc.text('y', true)
-      arc.list('l', nil, 50, function() arc.selectable('r', true) end)
-    end)
+    arc.columns(function()
+      arc.card('C', function()
+        arc.toggle('t', ptr(true))
+        arc.slider('s', ptr(0), 0, 1)
+        arc.input('i', ffi.new('char[8]'), 8)
+        arc.buttons({ 'b' })
+        arc.field('f', 'v')
+        arc.keybind('k', 'ctrl a', true, 'k')
+        arc.text('x')
+        arc.text('y', true)
+        arc.list('l', nil, 50, function() arc.selectable('r', true) end)
+      end)
+    end, function() end)
   end)
   balanced()
   eq(arc._depth(), 0, 'unwind depth')
