@@ -823,7 +823,7 @@ function arc.selectable(text, selected)
   if textWidth(labelText) <= avail then return im.Selectable1(text, selected) and true or false end
   local origin = im.GetCursorScreenPos()
   pushColor(im.Col_Text, arc.theme.colors.clear)
-  local clicked = im.Selectable1(text, selected, 0, P(0, im.CalcTextSize(labelText, nil, false, avail).y))
+  local clicked = im.Selectable1(text, selected, 0, P(avail, im.CalcTextSize(labelText, nil, false, avail).y))
   popColor()
   closed()
   im.SetCursorScreenPos(origin)
