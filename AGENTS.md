@@ -123,6 +123,7 @@ Write plain imperative commit messages. Put no AI or tool attribution lines in c
 Follow [.github/WORKFLOW.md](.github/WORKFLOW.md), Lu's one workflow for every repo. This repo's values:
 
 - Release and integration branch: `master`. Open PRs against `master`.
-- Required CI checks: none. The local gate described in this repo is the bar.
+- Required CI checks: none.
+- Local gate: `bash tests/run.sh && shellcheck scripts/install.sh tests/run.sh tests/install_spec.sh && scripts/install.sh --zip`. This is the bar until CI exists.
 - Changelog: `CHANGELOG.md`.
 <!-- workflow:end -->
