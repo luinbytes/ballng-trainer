@@ -160,6 +160,12 @@ local function watchCommand(kind)
   return " extensions.load('beamnglfun_car') beamnglfun_car.watchTakeover(true" .. (kind == "earth" and ", true)" or ")")
 end
 
+local function disableVehicle(veh)
+  if veh then
+    veh:queueLuaCommand("ai.setMode('disabled') if beamnglfun_car then beamnglfun_car.watchTakeover(false) end")
+  end
+end
+
 -- build(veh) returns the vehicle Lua that starts the AI and, when it drives to a road node, that node;
 -- or nil and a reason. kind: "earth" when BeamNG.Earth's autodrive feeds the AI (build turned it on),
 -- "traffic" for traffic mode, or nil.
@@ -174,10 +180,12 @@ function autopilot.engage(label, build, kind)
     status = reason
     return
   end
+  local vehicleId = veh:getId()
+  if active and active.vehicleId ~= vehicleId then disableVehicle(getObjectByID(active.vehicleId)) end
   if active and active.kind == "earth" and kind ~= "earth" then earth.setAutodrive(false) end
   if kind == "earth" then earth.overridePaths(earthPathSuffix) end
   veh:queueLuaCommand(command .. watchCommand(kind))
-  active = {label = label, vehicleId = veh:getId(), build = build, kind = kind, destination = destination}
+  active = {label = label, vehicleId = vehicleId, build = build, kind = kind, destination = destination}
   last = {label = label, build = build, kind = kind}
   status, fleeing, copNearDistance, clearTime, sentSpeed, stuckTime, recovery = "", nil, nil, 0, nil, 0, nil
   drivenSinceEngage, hazardCommand, hazardId, hazardClearTime = 0, nil, nil, 0
@@ -200,9 +208,7 @@ function autopilot.stop()
   if not active then return end
   local veh = getObjectByID(active.vehicleId)
   release("")
-  if veh then
-    veh:queueLuaCommand("ai.setMode('disabled') if beamnglfun_car then beamnglfun_car.watchTakeover(false) end")
-  end
+  disableVehicle(veh)
 end
 
 function autopilot.toggle()
@@ -501,7 +507,7 @@ local function updateStuck(veh, elapsedSim)
     return true
   end
   if active.kind == "earth" then earth.setAutodrive(false) end
-  veh:queueLuaCommand("ai.setMode('disabled') if beamnglfun_car then beamnglfun_car.watchTakeover(false) end")
+  disableVehicle(veh)
   if drivenSinceEngage < STUCK.minDriven then
     recovery = {phase = "settle", timer = STUCK.resumeDelay}
     status = "Stuck at the start, restarting the AI."
