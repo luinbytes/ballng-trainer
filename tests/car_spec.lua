@@ -435,6 +435,28 @@ case('a dead end is not asked for a new part every frame, only after the car pas
   ai.updateGFX, _G.mapmgr = nil, nil
 end)
 
+case('rejected random paths do not evict the active dead end', function(car)
+  local sim = newSim(12)
+  _G.mapmgr = { mapData = sim.road }
+  ai.mode, ai.updateGFX = 'random', makeRandomAi(sim)
+  input.lastInputs['local'] = {}
+  car.watchTakeover(true)
+  ai.updateGFX()
+  car.updateGFX(1 / 60)
+  sim.at = 30
+  ai.updateGFX()
+  car.updateGFX(1 / 60)
+  local calls = #sim.road.calls
+  for _ = 1, 10 do
+    ai.updateGFX()
+    car.updateGFX(1 / 60)
+  end
+  eq(sim.replans, 1, 'the AI kept its original route')
+  eq(#sim.road.calls - calls, 10, 'only the stock candidate per frame')
+  car.watchTakeover(false)
+  ai.updateGFX, _G.mapmgr = nil, nil
+end)
+
 case('the getRandomPath wrapper only acts on the watched random AI map and is removed on every exit', function(car)
   local sim = newSim(400)
   local class, stock = sim.road.class, sim.road.stock
@@ -473,6 +495,35 @@ case('the getRandomPath wrapper only acts on the watched random AI map and is re
   eq(class.getRandomPath, onTop, 'unload preserves the outer wrapper')
   eq(#sim.road:getRandomPath(1, 0, 1), #stock(sim.road, 1, 0, 1), 'ours stays inert after unload')
   _G.mapmgr = nil
+end)
+
+case('invalid random parts leave no partial suffix on the stock path', function(car)
+  local road = makeRoad(10)
+  local part, failLater = { 2, 3, 9999 }, false
+  road.class.getRandomPath = function(self, node)
+    if node == 1 then return { 1, 2 } end
+    if node == 2 then return part end
+    if failLater then error('broken later part') end
+    return { node, node - 1 }
+  end
+  _G.mapmgr, _G.log = { mapData = road }, function() end
+  ai.mode = 'random'
+  input.lastInputs['local'] = {}
+  car.watchTakeover(true)
+  local function check(reason)
+    eq(table.concat(road:getRandomPath(1, 0, 1), ','), '1,2', reason)
+  end
+  check('missing position')
+  road.graph = { [2] = { [3] = {} }, [3] = {} }
+  part = { 2, 3, 4 }
+  check('missing edge between known nodes')
+  road.graph[3][4] = {}
+  failLater = true
+  check('exception after a complete part')
+  road.positions[2] = nil
+  check('initial length calculation failed')
+  car.watchTakeover(false)
+  _G.mapmgr, _G.log = nil, nil
 end)
 
 case('a failing path extension is logged once and leaves the AI its stock path', function(car)

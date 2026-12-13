@@ -428,7 +428,8 @@ end
 -- and plans a fresh route (start, new map, ai.lua:5181) in the same frame it asks for the path.
 local ROAM_PATH_AHEAD = 850 -- m of path ahead of the car (plan plus the rest of the path)
 local Graphpath, stockGetRandomPath -- graphpath's class table and its own method while the wrapper is in
-local deadEndMap, deadEndNode, deadEndBehind, deadEndFrom -- the last path end random parts led back from
+-- The AI can reject a candidate every frame while keeping its active route.
+local activeEnd, candidateEnd = {}, {}
 local loggedFailures = {}
 
 -- Per-frame failures are logged once, not every frame.
@@ -447,32 +448,47 @@ end
 -- Appends random parts until `ahead` (m from the car to the path end) reaches ROAM_PATH_AHEAD.
 -- firstIndex: the path index the car is at. dirMult: getRandomPath's lane weight, as ai.lua:5323 passes it.
 -- A path end that random parts only lead back from is not tried again until the car passes a node.
-local function extendPath(mapData, path, firstIndex, ahead, dirMult)
+local function appendParts(mapData, path, firstIndex, ahead, dirMult, deadEnd)
   local count = #path
-  if not path[2] or (mapData == deadEndMap and path[count] == deadEndNode and path[count - 1] == deadEndBehind
-    and path[firstIndex] == deadEndFrom) then return end
-  local positions = mapData.positions
+  if not path[2] or (mapData == deadEnd.map and path[count] == deadEnd.node and path[count - 1] == deadEnd.behind
+    and path[firstIndex] == deadEnd.from) then return end
+  local positions, graph = mapData.positions, mapData.graph
+  ahead = ahead or pathLength(positions, path, 2)
+  if ahead >= ROAM_PATH_AHEAD then return end
   local getRandomPath = stockGetRandomPath or mapData.getRandomPath
   local isAhead = {}
   for i = max(1, min(firstIndex, count - 1)), count do isAhead[path[i]] = true end
   while ahead < ROAM_PATH_AHEAD do
     count = #path
     local part = getRandomPath(mapData, path[count], path[count - 1], dirMult)
-    local isDeadEnd = not (type(part) == "table" and part[1] == path[count] and part[2])
+    assert(type(part) == "table" and part[1] == path[count], "invalid path continuation")
+    local isDeadEnd = not part[2]
     -- Stops before a node already ahead: a dead end turns back, so ai.lua plans its own stop there.
     for i = 2, isDeadEnd and 1 or #part do
       if isAhead[part[i]] then
         isDeadEnd = true
         break
       end
-      isAhead[part[i]] = true
-      path[#path + 1] = part[i]
-      ahead = ahead + positions[part[i - 1]]:distance(positions[part[i]])
+      local prev, node = part[i - 1], part[i]
+      assert(positions[prev] and positions[node], "missing path position")
+      assert(not graph or (graph[prev] and graph[prev][node]), "missing path edge")
+      ahead = ahead + positions[prev]:distance(positions[node])
+      isAhead[node] = true
+      path[#path + 1] = node
     end
     if isDeadEnd then
-      deadEndMap, deadEndNode, deadEndBehind, deadEndFrom = mapData, path[#path], path[#path - 1], path[firstIndex]
+      deadEnd.map, deadEnd.node, deadEnd.behind, deadEnd.from = mapData, path[#path], path[#path - 1], path[firstIndex]
       return
     end
+  end
+end
+
+local function extendPath(mapData, path, ...)
+  local count = #path
+  local isOk, failure = pcall(appendParts, mapData, path, ...)
+  if not isOk then
+    for i = #path, count + 1, -1 do path[i] = nil end
+    logOnce("Roam path extension", failure)
   end
 end
 
@@ -486,8 +502,7 @@ end
 local function roamRandomPath(mapData, nodeAhead, nodeBehind, dirMult)
   local path = stockGetRandomPath(mapData, nodeAhead, nodeBehind, dirMult)
   if type(path) == "table" and path[2] and path[2] ~= nodeBehind and isRoamMap(mapData) then
-    local isOk, failure = pcall(extendPath, mapData, path, 1, pathLength(mapData.positions, path, 2), dirMult)
-    if not isOk then logOnce("Roam path extension", failure) end
+    extendPath(mapData, path, 1, nil, dirMult, candidateEnd)
   end
   return path
 end
@@ -522,7 +537,7 @@ end
 hookRoam = function(isHooked)
   wrapRandomPath(isHooked)
   if not isHooked then
-    deadEndMap, deadEndNode, deadEndBehind, deadEndFrom = nil, nil, nil, nil
+    activeEnd, candidateEnd = {}, {}
     holdRacing(false)
   end
 end
@@ -546,7 +561,7 @@ local function extendRoamPath()
   if not (firstIndex and lastIndex and path[2]) then return end
   -- The same measure as ai.lua's replan check (ai.lua:5300).
   local ahead = (plan.planLen or 0) + pathLength(mapData.positions, path, lastIndex + 1)
-  if ahead < ROAM_PATH_AHEAD then extendPath(mapData, path, firstIndex, ahead, ai.driveInLaneFlag == "on" and 1e4 or 1) end
+  if ahead < ROAM_PATH_AHEAD then extendPath(mapData, path, firstIndex, ahead, ai.driveInLaneFlag == "on" and 1e4 or 1, activeEnd) end
 end
 
 local function updateGFX(dt)
