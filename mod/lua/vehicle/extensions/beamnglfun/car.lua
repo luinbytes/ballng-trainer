@@ -44,6 +44,7 @@ local takeoverBaseline            -- driver brake value when the autopilot engag
 local isAiStopIgnored = false     -- the game engine side drives the AI and may leave it idle between route plans
 local trick                       -- current jump: airTime, roll, pitch, and yaw (rad), nil while grounded
 local trickFwd, trickUp, trickRight = vec3(), vec3(), vec3()
+local hookRoam                    -- hookRoam(isHooked), defined with the Roam path code below
 
 local function nop() end
 
@@ -341,6 +342,7 @@ end
 local function watchTakeover(isWatching, shouldIgnoreAiStop)
   isAiStopIgnored = shouldIgnoreAiStop == true
   guardGearboxMessages(isWatching)
+  hookRoam(isWatching)
   if not isWatching then
     takeoverBaseline = nil
     return
@@ -352,6 +354,7 @@ end
 local function notifyReleased(reason)
   takeoverBaseline = nil
   guardGearboxMessages(false)
+  hookRoam(false)
   obj:queueGameEngineLua(string.format("if beamnglfun_menu then beamnglfun_menu.onAutopilotReleased(%d, %q) end", obj:getId(), reason))
 end
 
@@ -416,12 +419,111 @@ local function repairAiThrottleModel()
 end
 
 -- Roam (ai.lua random mode) plans a new random path only once less than getMinPlanLen() is left (up to
--- 550 m, ai.lua:960 and 5300), and getRandomPath stops about 300 m out (graphpath.lua:1616). The plan's
+-- 550 m, ai.lua:960 and 5300), and getRandomPath stops about 300 m out (graphpath.lua:1640). The plan's
 -- last node then has no next path node and gets speed 0 (ai.lua:3750), so the car brakes for a path end
 -- at every handoff, and short replacements fail the targetSpeed >= ego.speed check (ai.lua:5333). Like
--- traffic mode does (ai.lua:4869-4878), the current path is extended in place with the same random
--- generator, so it always reaches past the planning horizon and random mode never replans for length.
+-- traffic mode does (ai.lua:4869-4878), the path is extended with the same random generator, so it
+-- reaches past the planning horizon: once after each frame (extendRoamPath), and inside getRandomPath
+-- itself while the autopilot watches, because the AI runs before the extensions (vehicle/main.lua:94, 99)
+-- and plans a fresh route (start, new map, ai.lua:5181) in the same frame it asks for the path.
 local ROAM_PATH_AHEAD = 850 -- m of path ahead of the car (plan plus the rest of the path)
+local Graphpath, stockGetRandomPath -- graphpath's class table and its own method while the wrapper is in
+local deadEndMap, deadEndNode, deadEndBehind, deadEndFrom -- the last path end random parts led back from
+local loggedFailures = {}
+
+-- Per-frame failures are logged once, not every frame.
+local function logOnce(where, failure)
+  if loggedFailures[where] then return end
+  loggedFailures[where] = true
+  log("E", "beamnglfun_car", where .. " failed: " .. tostring(failure))
+end
+
+local function pathLength(positions, path, fromIndex)
+  local length = 0
+  for i = fromIndex, #path do length = length + positions[path[i - 1]]:distance(positions[path[i]]) end
+  return length
+end
+
+-- Appends random parts until `ahead` (m from the car to the path end) reaches ROAM_PATH_AHEAD.
+-- firstIndex: the path index the car is at. dirMult: getRandomPath's lane weight, as ai.lua:5323 passes it.
+-- A path end that random parts only lead back from is not tried again until the car passes a node.
+local function extendPath(mapData, path, firstIndex, ahead, dirMult)
+  local count = #path
+  if not path[2] or (mapData == deadEndMap and path[count] == deadEndNode and path[count - 1] == deadEndBehind
+    and path[firstIndex] == deadEndFrom) then return end
+  local positions = mapData.positions
+  local getRandomPath = stockGetRandomPath or mapData.getRandomPath
+  local isAhead = {}
+  for i = max(1, min(firstIndex, count - 1)), count do isAhead[path[i]] = true end
+  while ahead < ROAM_PATH_AHEAD do
+    count = #path
+    local part = getRandomPath(mapData, path[count], path[count - 1], dirMult)
+    local isDeadEnd = not (type(part) == "table" and part[1] == path[count] and part[2])
+    -- Stops before a node already ahead: a dead end turns back, so ai.lua plans its own stop there.
+    for i = 2, isDeadEnd and 1 or #part do
+      if isAhead[part[i]] then
+        isDeadEnd = true
+        break
+      end
+      isAhead[part[i]] = true
+      path[#path + 1] = part[i]
+      ahead = ahead + positions[part[i - 1]]:distance(positions[part[i]])
+    end
+    if isDeadEnd then
+      deadEndMap, deadEndNode, deadEndBehind, deadEndFrom = mapData, path[#path], path[#path - 1], path[firstIndex]
+      return
+    end
+  end
+end
+
+local function isRoamMap(mapData)
+  return takeoverBaseline ~= nil and ai.mode == "random" and mapmgr ~= nil and mapData == mapmgr.mapData
+end
+
+-- Every Graphpath shares one class table (graphpath.lua:120-131), so a map that vehicle/mapmgr.lua:55
+-- builds later gets the wrapper too; other maps and other AI modes get the stock result untouched. A path
+-- that turns back through nodeBehind (only a dead end ahead, graphpath.lua:1647) stays stock as well.
+local function roamRandomPath(mapData, nodeAhead, nodeBehind, dirMult)
+  local path = stockGetRandomPath(mapData, nodeAhead, nodeBehind, dirMult)
+  if type(path) == "table" and path[2] and path[2] ~= nodeBehind and isRoamMap(mapData) then
+    local isOk, failure = pcall(extendPath, mapData, path, 1, pathLength(mapData.positions, path, 2), dirMult)
+    if not isOk then logOnce("Roam path extension", failure) end
+  end
+  return path
+end
+
+local function wrapRandomPath(isWrapped)
+  if isWrapped and not stockGetRandomPath then
+    local isOk, graphpath = pcall(require, "graphpath")
+    Graphpath = isOk and type(graphpath) == "table" and graphpath.newGraphpath and getmetatable(graphpath.newGraphpath())
+    if type(Graphpath) == "table" and type(Graphpath.getRandomPath) == "function" then
+      stockGetRandomPath, Graphpath.getRandomPath = Graphpath.getRandomPath, roamRandomPath
+    end
+  -- shortcut: a wrapper put on top of this one keeps it in place (inert while not watching), until a reload.
+  elseif not isWrapped and stockGetRandomPath and Graphpath.getRandomPath == roamRandomPath then
+    Graphpath.getRandomPath, stockGetRandomPath = stockGetRandomPath, nil
+  end
+end
+
+-- ai.lua trims the driven part of the path only while racing is off (ai.lua:5681), so the extended path
+-- would grow all drive long, and racing changes nothing else outside manual mode (ai.lua:5371). Roam
+-- holds it at nil, which ai.lua reads as off and which tells it apart from a later ai.setRacing(false).
+local heldRacingOpt -- ai.lua's opt table while its racing flag is held
+local function holdRacing(isHeld)
+  if isHeld then
+    local opt = type(ai.setRacing) == "function" and findUpvalue(ai.setRacing, "opt")
+    if type(opt) == "table" and opt.racing then opt.racing, heldRacingOpt = nil, opt end
+  elseif heldRacingOpt then
+    if heldRacingOpt.racing == nil then heldRacingOpt.racing = true end
+    heldRacingOpt = nil
+  end
+end
+
+hookRoam = function(isHooked)
+  wrapRandomPath(isHooked)
+  if not isHooked then holdRacing(false) end
+end
+
 local roamUpdateSeen, roamRouteIndex, roamMapIndex
 local function extendRoamPath()
   local update = ai.updateGFX
@@ -439,21 +541,9 @@ local function extendRoamPath()
   local firstIndex = plan[1] and plan[1].pathidx
   local lastIndex = plan.planCount and plan[plan.planCount] and plan[plan.planCount].pathidx
   if not (firstIndex and lastIndex and path[2]) then return end
-  local positions = mapData.positions
-  local ahead = plan.planLen or 0 -- the same measure as ai.lua's replan check (ai.lua:5300)
-  for i = lastIndex + 1, #path do ahead = ahead + positions[path[i - 1]]:distance(positions[path[i]]) end
-  if ahead >= ROAM_PATH_AHEAD then return end
-  local count = #path
-  local part = mapData:getRandomPath(path[count], path[count - 1], ai.driveInLaneFlag == "on" and 1e4 or 1)
-  if not (part and part[1] == path[count]) then return end
-  local isAhead = {}
-  for i = firstIndex, count do isAhead[path[i]] = true end
-  -- Stops before a node already ahead: a dead end turns back, so nothing is added and ai.lua finds its own way out.
-  for i = 2, #part do
-    if isAhead[part[i]] then return end
-    isAhead[part[i]] = true
-    path[#path + 1] = part[i]
-  end
+  -- The same measure as ai.lua's replan check (ai.lua:5300).
+  local ahead = (plan.planLen or 0) + pathLength(mapData.positions, path, lastIndex + 1)
+  if ahead < ROAM_PATH_AHEAD then extendPath(mapData, path, firstIndex, ahead, ai.driveInLaneFlag == "on" and 1e4 or 1) end
 end
 
 local function updateGFX(dt)
@@ -464,7 +554,13 @@ local function updateGFX(dt)
   if takeoverBaseline then
     repairAiThrottleModel()
     checkTakeover()
-    if takeoverBaseline and ai.mode == "random" then extendRoamPath() end
+    if takeoverBaseline and ai.mode == "random" then
+      holdRacing(true)
+      local isOk, failure = pcall(extendRoamPath)
+      if not isOk then logOnce("Roam path extension", failure) end
+    elseif takeoverBaseline then
+      holdRacing(false)
+    end
   end
   if state.invincible then stopPuncturesAndFire(dt) end
   if state.infiniteFuel then refillStorages() end
@@ -483,11 +579,18 @@ local function onReset()
   trick = nil
 end
 
+-- Gives back everything hooked while watching, so a reload starts from the stock functions.
+local function onExtensionUnloaded()
+  guardGearboxMessages(false)
+  hookRoam(false)
+end
+
 M.setState = setState
 M.setLift = setLift
 M.watchTakeover = watchTakeover
 M.describeTrick = describeTrick
 M.updateGFX = updateGFX
 M.onReset = onReset
+M.onExtensionUnloaded = onExtensionUnloaded
 
 return M
