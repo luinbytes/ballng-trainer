@@ -94,6 +94,23 @@ case('engage reports a missing vehicle or a build reason, and toggle resumes the
   eq(select(3, autopilot.state()), 'No vehicle.', 'no vehicle')
 end)
 
+case('only a successful change of car stops the previous AI and its takeover watch', function(autopilot)
+  local old = game.player
+  local function roam() return "ai.setMode('random')" end
+  autopilot.engage('Roam', roam)
+  autopilot.engage('Roam', roam)
+  eq(#old.queued, 2, 'same car keeps driving')
+
+  game.addVehicle(2)
+  game.switchPlayer(2)
+  autopilot.engage('Drive', function() return nil, 'No route.' end)
+  eq(#old.queued, 2, 'failed build leaves the previous car alone')
+  eq(autopilot.state(), 'Roam')
+  autopilot.engage('Roam', roam)
+  eq(old.queued[3], "ai.setMode('disabled') if beamnglfun_car then beamnglfun_car.watchTakeover(false) end")
+  has(lastQueued(), 'watchTakeover(true)')
+end)
+
 case('an autodrive started on the BeamNG.Earth map is adopted and its paths get the menu settings', function(autopilot)
   local isAutodriving = false
   _G.beamngEarth_api = { version = function() return 1 end, has = function() return true end,
