@@ -428,6 +428,10 @@ case('a dead end is not asked for a new part every frame, only after the car pas
   car.updateGFX(1 / 60)
   eq(#sim.road.calls, 3, 'a new map is tried again')
   car.watchTakeover(false)
+  car.watchTakeover(true)
+  car.updateGFX(1 / 60)
+  eq(#sim.road.calls, 4, 'a new watch retries the same dead end')
+  car.watchTakeover(false)
   ai.updateGFX, _G.mapmgr = nil, nil
 end)
 
@@ -463,6 +467,11 @@ case('the getRandomPath wrapper only acts on the watched random AI map and is re
   car.watchTakeover(false)
   eq(class.getRandomPath, onTop, 'a wrapper put on top is not clobbered')
   eq(#sim.road:getRandomPath(1, 0, 1), #stock(sim.road, 1, 0, 1), 'and ours stays inert after the watch')
+  car.watchTakeover(true)
+  assert(#sim.road:getRandomPath(1, 0, 1) > 30, 'the retained wrapper resumes on re-engage')
+  car.onExtensionUnloaded()
+  eq(class.getRandomPath, onTop, 'unload preserves the outer wrapper')
+  eq(#sim.road:getRandomPath(1, 0, 1), #stock(sim.road, 1, 0, 1), 'ours stays inert after unload')
   _G.mapmgr = nil
 end)
 

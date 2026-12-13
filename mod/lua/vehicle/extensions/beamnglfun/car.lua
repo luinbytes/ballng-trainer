@@ -521,7 +521,10 @@ end
 
 hookRoam = function(isHooked)
   wrapRandomPath(isHooked)
-  if not isHooked then holdRacing(false) end
+  if not isHooked then
+    deadEndMap, deadEndNode, deadEndBehind, deadEndFrom = nil, nil, nil, nil
+    holdRacing(false)
+  end
 end
 
 local roamUpdateSeen, roamRouteIndex, roamMapIndex
@@ -581,8 +584,7 @@ end
 
 -- Gives back everything hooked while watching, so a reload starts from the stock functions.
 local function onExtensionUnloaded()
-  guardGearboxMessages(false)
-  hookRoam(false)
+  watchTakeover(false)
 end
 
 M.setState = setState
