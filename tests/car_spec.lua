@@ -20,6 +20,7 @@ V.__div = function(a, k) return vec3(a.x / k, a.y / k, a.z / k) end
 function V:length() return math.sqrt(self.x * self.x + self.y * self.y + self.z * self.z) end
 function V:normalized() local l = self:length() + 1e-30 return vec3(self.x / l, self.y / l, self.z / l) end
 function V:dot(a) return self.x * a.x + self.y * a.y + self.z * a.z end
+function V:distance(a) return (self - a):length() end
 function V:cross(a) return vec3(self.y * a.z - self.z * a.y, self.z * a.x - self.x * a.z, self.x * a.y - self.y * a.x) end
 function V:z0() return vec3(self.x, self.y, 0) end
 function V:set(x, y, z) if y == nil then self.x, self.y, self.z = x.x, x.y, x.z else self.x, self.y, self.z = x, y, z end end
@@ -28,6 +29,7 @@ function V:setScaled(k) self.x, self.y, self.z = self.x * k, self.y * k, self.z 
 local world
 
 local function install()
+  package.loaded.graphpath = nil
   world = {
     strength = {}, deform = {}, friction = {}, ghost = nil, accel = nil,
     fwd = vec3(0, 1, 0), up = vec3(0, 0, 1), velocity = vec3(0, 0, 0),
@@ -288,6 +290,295 @@ case('while watching, gearbox mode calls post no shifter message and repeats are
   eq(main.setGearboxMode, original, 'restored on driver takeover')
   _G.controller = nil
   car.watchTakeover(true)
+  car.watchTakeover(false)
+end)
+
+-- A straight road of nodes 0..last with uneven spacing, and graphpath's getRandomPath reduced to it: from
+-- nodeAhead onward until about 300 m past nodeBehind (graphpath.lua:1616), turning back at the dead end.
+-- Like vehicle/mapmgr.lua:55, maps come from require('graphpath').newGraphpath and share its class table
+-- (graphpath.lua:120-131); road.new() builds another map of the same road.
+local function makeRoad(last)
+  local Graphpath = {}
+  Graphpath.__index = Graphpath
+  local positions, calls, x = {}, {}, 0
+  for i = 0, last do
+    positions[i] = vec3(x, 0, 0)
+    x = x + ((math.floor(i / 9) % 2 == 0) and 25 or 15)
+  end
+  local function new() return setmetatable({ positions = positions, calls = calls }, Graphpath) end
+  function Graphpath:getRandomPath(nodeAhead, nodeBehind, dirMult)
+    self.calls[#self.calls + 1] = dirMult
+    if nodeAhead == last then return { last, last - 1 } end
+    local path, node = { nodeAhead }, nodeAhead
+    while node < last and self.positions[node]:distance(self.positions[nodeBehind]) <= 300 do
+      node = node + 1
+      path[#path + 1] = node
+    end
+    return path
+  end
+  package.loaded.graphpath = { newGraphpath = new }
+  local road = new()
+  road.class, road.new, road.stock = Graphpath, new, Graphpath.getRandomPath
+  return road
+end
+
+-- Stand-in for ai.lua random mode around a car at distance `at` on the road: it plans a fresh random path
+-- when the plan plus the rest of the path is under 550 m (ai.lua:5300, getMinPlanLen ai.lua:960), drops the
+-- route on a new map (ai.lua:5185), and its plan reaches 550 m ahead; a plan that reaches the path end
+-- gives the last node speed 0 (ai.lua:3750), so the car brakes there. A fresh route is planned and driven
+-- in the frame it is asked for (ai.lua:5323-5330), before the extensions run (vehicle/main.lua:94, 99).
+local function makeRandomAi(sim)
+  local currentRoute, mapData
+  return function()
+    if mapData ~= mapmgr.mapData then currentRoute = nil end
+    mapData = mapmgr.mapData
+    local positions = mapData.positions
+    local function rest(route)
+      local plan, path, length = route.plan, route.path, route.plan.planLen
+      for i = plan[plan.planCount].pathidx + 1, #path do length = length + positions[path[i - 1]]:distance(positions[path[i]]) end
+      return length
+    end
+    local isFresh = not currentRoute
+    if isFresh or rest(currentRoute) < 550 then
+      local ahead = 0
+      while positions[ahead].x <= sim.at and ahead < #positions do ahead = ahead + 1 end
+      local path = mapData:getRandomPath(ahead, ahead - 1, 1)
+      -- A short candidate fails targetSpeed >= ego.speed at speed, so it only replaces a route that is
+      -- 90 % done (ai.lua:5333).
+      if isFresh or currentRoute.plan[1].pathidx >= #currentRoute.path * 0.9 then
+        currentRoute = { path = path, plan = {} }
+        sim.replans = sim.replans + 1
+      end
+    end
+    local path, plan = currentRoute.path, currentRoute.plan
+    local first = 1
+    while positions[path[first]].x <= sim.at and path[first + 1] do first = first + 1 end
+    local count, length = 0, 0
+    for i = first, #path do
+      count = count + 1
+      plan[count] = { pathidx = i }
+      length = positions[path[i]].x - sim.at
+      if length >= 550 then break end
+    end
+    plan.planCount, plan.planLen = count, length
+    for i = count + 1, #plan do plan[i] = nil end
+    if plan[count].pathidx == #path then sim.endStops = sim.endStops + 1 end
+  end
+end
+
+local function newSim(last) return { road = makeRoad(last), at = 5, replans = 0, endStops = 0 } end
+
+local function driveRoam(car, sim, seconds, isWatching, swapEvery)
+  _G.mapmgr = { mapData = sim.road }
+  ai.mode, ai.driveInLaneFlag, ai.updateGFX = 'random', 'on', makeRandomAi(sim)
+  input.lastInputs['local'] = {}
+  car.watchTakeover(isWatching)
+  for frame = 1, seconds * 60 do
+    if swapEvery and frame % (swapEvery * 60) == 0 then mapmgr.mapData = sim.road.new() end
+    ai.updateGFX() -- vehicle main.lua runs the AI before the extensions' updateGFX
+    car.updateGFX(1 / 60)
+    sim.at = sim.at + 68 / 60
+  end
+  car.watchTakeover(false)
+  ai.updateGFX, _G.mapmgr = nil, nil
+end
+
+case('roam keeps its random path past the planning horizon from the first frame on', function(car)
+  local stock = newSim(400)
+  driveRoam(car, stock, 20, false)
+  assert(stock.replans > 3 and stock.endStops > 600, 'the stand-in shows the bug without the fix: '
+    .. stock.replans .. ' replans, ' .. stock.endStops .. ' braking frames')
+  local sim = newSim(400)
+  driveRoam(car, sim, 20, true)
+  eq(sim.replans, 1, 'only the first plan, then one continuous path')
+  eq(sim.endStops, 0, 'frames planning a stop at the path end, the first frame included')
+  assert(sim.at > 1300, 'drove on: ' .. sim.at)
+  eq(sim.road.calls[2], 1, 'the fresh plan extends with the weight ai.lua passed')
+  eq(sim.road.calls[#sim.road.calls], 1e4, 'lane keeping passes the same direction weight as ai.lua')
+end)
+
+case('roam path extension covers the first frame on every new map and leaves a real dead end to the AI', function(car)
+  local sim = newSim(400)
+  driveRoam(car, sim, 20, true, 3)
+  eq(sim.replans, 1 + 6, 'one fresh plan per new map')
+  eq(sim.endStops, 0, 'frames planning a stop at the path end, swap frames included')
+  local deadEnd = newSim(40)
+  driveRoam(car, deadEnd, 6, true)
+  assert(deadEnd.endStops > 0, 'the AI still plans its stop at the end of the road')
+end)
+
+case('a dead end is not asked for a new part every frame, only after the car passes a node', function(car)
+  local sim = newSim(30)
+  _G.mapmgr = { mapData = sim.road }
+  ai.mode, ai.driveInLaneFlag = 'random', 'off'
+  local route = { path = {}, plan = { planCount = 1, planLen = 100, { pathidx = 1 } } }
+  for i = 20, 30 do route.path[#route.path + 1] = i end
+  local currentRoute, mapData = route, sim.road
+  ai.updateGFX = function() return currentRoute, mapData end -- car.lua reads these upvalues by name
+  input.lastInputs['local'] = {}
+  car.watchTakeover(true)
+  for _ = 1, 30 do car.updateGFX(1 / 60) end
+  eq(#sim.road.calls, 1, 'one try for the dead end')
+  eq(#route.path, 11, 'nothing added past the dead end')
+  route.plan[1].pathidx = 2
+  for _ = 1, 30 do car.updateGFX(1 / 60) end
+  eq(#sim.road.calls, 2, 'one more try after passing a node')
+  mapmgr.mapData = sim.road.new()
+  mapData = mapmgr.mapData
+  car.updateGFX(1 / 60)
+  eq(#sim.road.calls, 3, 'a new map is tried again')
+  car.watchTakeover(false)
+  car.watchTakeover(true)
+  car.updateGFX(1 / 60)
+  eq(#sim.road.calls, 4, 'a new watch retries the same dead end')
+  car.watchTakeover(false)
+  ai.updateGFX, _G.mapmgr = nil, nil
+end)
+
+case('rejected random paths do not evict the active dead end', function(car)
+  local sim = newSim(12)
+  _G.mapmgr = { mapData = sim.road }
+  ai.mode, ai.updateGFX = 'random', makeRandomAi(sim)
+  input.lastInputs['local'] = {}
+  car.watchTakeover(true)
+  ai.updateGFX()
+  car.updateGFX(1 / 60)
+  sim.at = 30
+  ai.updateGFX()
+  car.updateGFX(1 / 60)
+  local calls = #sim.road.calls
+  for _ = 1, 10 do
+    ai.updateGFX()
+    car.updateGFX(1 / 60)
+  end
+  eq(sim.replans, 1, 'the AI kept its original route')
+  eq(#sim.road.calls - calls, 10, 'only the stock candidate per frame')
+  car.watchTakeover(false)
+  ai.updateGFX, _G.mapmgr = nil, nil
+end)
+
+case('the getRandomPath wrapper only acts on the watched random AI map and is removed on every exit', function(car)
+  local sim = newSim(400)
+  local class, stock = sim.road.class, sim.road.stock
+  _G.mapmgr = { mapData = sim.road }
+  ai.mode = 'random'
+  input.lastInputs['local'] = {}
+  car.watchTakeover(true)
+  assert(class.getRandomPath ~= stock, 'wrapped before the first AI frame')
+  car.watchTakeover(true)
+  eq(#sim.road:getRandomPath(1, 0, 1) > 30, true, 'the watched map gets a long path')
+  local other = sim.road.new()
+  eq(#other:getRandomPath(1, 0, 1), #stock(other, 1, 0, 1), 'another map gets the stock path')
+  ai.mode = 'manual'
+  eq(#sim.road:getRandomPath(1, 0, 1), #stock(sim.road, 1, 0, 1), 'manual mode gets the stock path')
+  ai.mode = 'random'
+  car.watchTakeover(false)
+  eq(class.getRandomPath, stock, 'restored when the watch ends')
+  car.watchTakeover(true)
+  input.lastInputs['local'].brake = 1
+  car.updateGFX(1 / 60)
+  eq(class.getRandomPath, stock, 'restored on driver takeover')
+  input.lastInputs['local'].brake = 0
+  car.watchTakeover(true)
+  car.onExtensionUnloaded()
+  eq(class.getRandomPath, stock, 'restored on unload')
+  car.watchTakeover(true)
+  local ours = class.getRandomPath
+  local function onTop(...) return ours(...) end
+  class.getRandomPath = onTop
+  car.watchTakeover(false)
+  eq(class.getRandomPath, onTop, 'a wrapper put on top is not clobbered')
+  eq(#sim.road:getRandomPath(1, 0, 1), #stock(sim.road, 1, 0, 1), 'and ours stays inert after the watch')
+  car.watchTakeover(true)
+  assert(#sim.road:getRandomPath(1, 0, 1) > 30, 'the retained wrapper resumes on re-engage')
+  car.onExtensionUnloaded()
+  eq(class.getRandomPath, onTop, 'unload preserves the outer wrapper')
+  eq(#sim.road:getRandomPath(1, 0, 1), #stock(sim.road, 1, 0, 1), 'ours stays inert after unload')
+  _G.mapmgr = nil
+end)
+
+case('invalid random parts leave no partial suffix on the stock path', function(car)
+  local road = makeRoad(10)
+  local part, failLater = { 2, 3, 9999 }, false
+  road.class.getRandomPath = function(self, node)
+    if node == 1 then return { 1, 2 } end
+    if node == 2 then return part end
+    if failLater then error('broken later part') end
+    return { node, node - 1 }
+  end
+  _G.mapmgr, _G.log = { mapData = road }, function() end
+  ai.mode = 'random'
+  input.lastInputs['local'] = {}
+  car.watchTakeover(true)
+  local function check(reason)
+    eq(table.concat(road:getRandomPath(1, 0, 1), ','), '1,2', reason)
+  end
+  check('missing position')
+  road.graph = { [2] = { [3] = {} }, [3] = {} }
+  part = { 2, 3, 4 }
+  check('missing edge between known nodes')
+  road.graph[3][4] = {}
+  failLater = true
+  check('exception after a complete part')
+  road.positions[2] = nil
+  check('initial length calculation failed')
+  car.watchTakeover(false)
+  _G.mapmgr, _G.log = nil, nil
+end)
+
+case('a failing path extension is logged once and leaves the AI its stock path', function(car)
+  local sim = newSim(400)
+  local logged = {}
+  _G.log = function(level, tag, message) logged[#logged + 1] = level .. ' ' .. message end
+  local stock = sim.road.stock
+  local calls = 0
+  sim.road.class.getRandomPath = function(self, ...)
+    calls = calls + 1
+    if calls % 2 == 0 then error('broken part') end
+    return stock(self, ...)
+  end
+  _G.mapmgr = { mapData = sim.road }
+  ai.mode = 'random'
+  input.lastInputs['local'] = {}
+  car.watchTakeover(true)
+  local path = sim.road:getRandomPath(1, 0, 1)
+  eq(#path, #stock(sim.road, 1, 0, 1), 'stock path kept')
+  sim.road:getRandomPath(1, 0, 1)
+  eq(#logged, 1, 'logged once')
+  assert(logged[1]:find('^E Roam path extension failed: '), logged[1])
+  car.watchTakeover(false)
+  _G.mapmgr, _G.log = nil, nil
+end)
+
+case('roam holds ai.lua racing off for its path trimming and gives it back for routes', function(car)
+  local opt = { racing = true }
+  ai.setRacing = function(isRacing) opt.racing = isRacing == true end
+  ai.mode = 'random'
+  input.lastInputs['local'] = {}
+  car.watchTakeover(true)
+  car.updateGFX(1 / 60)
+  eq(opt.racing, nil, 'held while roaming (ai.lua:5681 trims)')
+  ai.setRacing(true) -- the menu applying its settings again
+  car.updateGFX(1 / 60)
+  eq(opt.racing, nil, 'held again after a settings reapply')
+  ai.mode = 'manual'
+  car.updateGFX(1 / 60)
+  eq(opt.racing, true, 'given back for a route, so overtaking still works there')
+  ai.mode = 'random'
+  car.updateGFX(1 / 60)
+  ai.mode = 'manual'
+  ai.setRacing(false)
+  car.updateGFX(1 / 60)
+  eq(opt.racing, false, 'an explicit setRacing(false) is kept')
+  ai.mode = 'random'
+  ai.setRacing(true)
+  car.updateGFX(1 / 60)
+  car.watchTakeover(false)
+  eq(opt.racing, true, 'given back when the watch ends')
+  opt.racing = false
+  car.watchTakeover(true)
+  car.updateGFX(1 / 60)
+  eq(opt.racing, false, 'racing that was off stays off')
   car.watchTakeover(false)
 end)
 

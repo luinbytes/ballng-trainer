@@ -135,10 +135,18 @@ local function drivingCommand()
   return autopilot.settingsCommand(active.kind == "traffic") .. (copNearDistance and (" " .. NEAR_POLICE_COMMAND) or "")
 end
 
+local function limitCommand(speed)
+  return string.format("ai.setSpeedMode('limit') ai.setSpeed(%f)", speed)
+end
+
+-- The speed controller's last speed rides along, or every new path part (each a few seconds apart)
+-- drops the AI to the plain posted limit until the next check, and it brakes (ai.lua:3794-3805).
 local function earthPathSuffix(ids)
   if not (active and active.kind == "earth") then return nil end
-  sentSpeed = nil
-  return drivingCommand() .. (hazardCommand and (" " .. hazardCommand) or "")
+  local speedHold = hazardCommand
+  if not speedHold and sentSpeed and not fleeing and usesSpeedController() then speedHold = limitCommand(sentSpeed) end
+  if not speedHold then sentSpeed = nil end
+  return drivingCommand() .. (speedHold and (" " .. speedHold) or "")
 end
 
 -- The chase camera stays behind the car through rewinds and teleports. The orbit and external cameras
@@ -150,6 +158,12 @@ end
 
 local function watchCommand(kind)
   return " extensions.load('beamnglfun_car') beamnglfun_car.watchTakeover(true" .. (kind == "earth" and ", true)" or ")")
+end
+
+local function disableVehicle(veh)
+  if veh then
+    veh:queueLuaCommand("ai.setMode('disabled') if beamnglfun_car then beamnglfun_car.watchTakeover(false) end")
+  end
 end
 
 -- build(veh) returns the vehicle Lua that starts the AI and, when it drives to a road node, that node;
@@ -166,10 +180,12 @@ function autopilot.engage(label, build, kind)
     status = reason
     return
   end
+  local vehicleId = veh:getId()
+  if active and active.vehicleId ~= vehicleId then disableVehicle(getObjectByID(active.vehicleId)) end
   if active and active.kind == "earth" and kind ~= "earth" then earth.setAutodrive(false) end
   if kind == "earth" then earth.overridePaths(earthPathSuffix) end
   veh:queueLuaCommand(command .. watchCommand(kind))
-  active = {label = label, vehicleId = veh:getId(), build = build, kind = kind, destination = destination}
+  active = {label = label, vehicleId = vehicleId, build = build, kind = kind, destination = destination}
   last = {label = label, build = build, kind = kind}
   status, fleeing, copNearDistance, clearTime, sentSpeed, stuckTime, recovery = "", nil, nil, 0, nil, 0, nil
   drivenSinceEngage, hazardCommand, hazardId, hazardClearTime = 0, nil, nil, 0
@@ -192,9 +208,7 @@ function autopilot.stop()
   if not active then return end
   local veh = getObjectByID(active.vehicleId)
   release("")
-  if veh then
-    veh:queueLuaCommand("ai.setMode('disabled') if beamnglfun_car then beamnglfun_car.watchTakeover(false) end")
-  end
+  disableVehicle(veh)
 end
 
 function autopilot.toggle()
@@ -361,7 +375,7 @@ local function updateSpeed(veh)
   if s.speedLimitKmh >= 1 then target = math.min(target, s.speedLimitKmh / MS_TO_KMH) end
   if sentSpeed and math.abs(target - sentSpeed) < SPEED_RESEND_DELTA then return end
   sentSpeed = target
-  veh:queueLuaCommand(string.format("ai.setSpeedMode('limit') ai.setSpeed(%f)", target))
+  veh:queueLuaCommand(limitCommand(target))
 end
 
 -- Sends changed Drive page settings to the AI that is driving now.
@@ -493,7 +507,7 @@ local function updateStuck(veh, elapsedSim)
     return true
   end
   if active.kind == "earth" then earth.setAutodrive(false) end
-  veh:queueLuaCommand("ai.setMode('disabled') if beamnglfun_car then beamnglfun_car.watchTakeover(false) end")
+  disableVehicle(veh)
   if drivenSinceEngage < STUCK.minDriven then
     recovery = {phase = "settle", timer = STUCK.resumeDelay}
     status = "Stuck at the start, restarting the AI."

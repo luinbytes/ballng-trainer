@@ -162,7 +162,9 @@ if BEAMNG_USER_DIR="$tmp/nope" "$install" >/dev/null 2>&1; then bad "missing use
 zip_ok() {
   local list
   list="$(unzip -Z1 "$repo/dist/beamngl_fun.zip")" || return 1
-  echo "$list" | grep -qx 'lua/ge/extensions/fake.lua' && echo "$list" | grep -qx 'scripts/beamngl_fun/modScript.lua' && ! echo "$list" | grep -q '^mod/'
+  grep -qx 'lua/ge/extensions/fake.lua' <<< "$list" &&
+    grep -qx 'scripts/beamngl_fun/modScript.lua' <<< "$list" &&
+    ! grep -q '^mod/' <<< "$list"
 }
 check "--zip has lua/ at top level" zip_ok
 
