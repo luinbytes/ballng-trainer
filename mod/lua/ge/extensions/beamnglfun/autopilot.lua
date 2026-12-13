@@ -135,10 +135,18 @@ local function drivingCommand()
   return autopilot.settingsCommand(active.kind == "traffic") .. (copNearDistance and (" " .. NEAR_POLICE_COMMAND) or "")
 end
 
+local function limitCommand(speed)
+  return string.format("ai.setSpeedMode('limit') ai.setSpeed(%f)", speed)
+end
+
+-- The speed controller's last speed rides along, or every new path part (each a few seconds apart)
+-- drops the AI to the plain posted limit until the next check, and it brakes (ai.lua:3794-3805).
 local function earthPathSuffix(ids)
   if not (active and active.kind == "earth") then return nil end
-  sentSpeed = nil
-  return drivingCommand() .. (hazardCommand and (" " .. hazardCommand) or "")
+  local speedHold = hazardCommand
+  if not speedHold and sentSpeed and not fleeing and usesSpeedController() then speedHold = limitCommand(sentSpeed) end
+  if not speedHold then sentSpeed = nil end
+  return drivingCommand() .. (speedHold and (" " .. speedHold) or "")
 end
 
 -- The chase camera stays behind the car through rewinds and teleports. The orbit and external cameras
@@ -361,7 +369,7 @@ local function updateSpeed(veh)
   if s.speedLimitKmh >= 1 then target = math.min(target, s.speedLimitKmh / MS_TO_KMH) end
   if sentSpeed and math.abs(target - sentSpeed) < SPEED_RESEND_DELTA then return end
   sentSpeed = target
-  veh:queueLuaCommand(string.format("ai.setSpeedMode('limit') ai.setSpeed(%f)", target))
+  veh:queueLuaCommand(limitCommand(target))
 end
 
 -- Sends changed Drive page settings to the AI that is driving now.

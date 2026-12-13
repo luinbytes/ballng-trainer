@@ -117,4 +117,34 @@ case('an autodrive started on the BeamNG.Earth map is adopted and its paths get 
   eq(isAutodriving, false, 'and stops the autodrive')
 end)
 
+case('each new BeamNG.Earth path part keeps the speed controller speed instead of the plain posted limit', function(autopilot)
+  installRoad(80 / 3.6)
+  local isAutodriving = false
+  _G.beamngEarth_api = { version = function() return 1 end, has = function() return true end,
+    inWorld = function() return true end, gps = function() return { remaining = 1 } end }
+  local gps = {}
+  function gps.setAutodrive(isOn) isAutodriving = isOn end
+  function gps.autodrive() return isAutodriving end
+  function gps.aiCommand(ids) return 'drive(' .. table.concat(ids or {}, ',') .. ')' end
+  package.loaded['beamngEarth/gps'] = gps
+  game.player.vel = vec3(30, 0, 0)
+  autopilot.settings.limitPercent = 150
+  autopilot.engage('GPS route', autopilot.buildEarthDrive, 'earth')
+  runFor(autopilot, 0.5)
+  local limit = string.format("ai.setSpeedMode('limit') ai.setSpeed(%f)", 120 / 3.6)
+  eq(lastQueued(), limit, 'controller speed sent')
+  local count = #game.player.queued
+  for part = 1, 5 do
+    local command = gps.aiCommand({ 'n' .. part, 'n' .. (part + 1) })
+    eq(command:sub(-#limit), limit, 'path part ' .. part .. ' ends with the controller speed: ' .. command)
+    runFor(autopilot, 0.5)
+  end
+  eq(#game.player.queued, count, 'no speed resend after the handoffs')
+  autopilot.settings.limitPercent = 100
+  autopilot.applySettings()
+  local plain = gps.aiCommand({ 'n9', 'n10' })
+  eq(plain:sub(-#"ai.setSpeedMode('legal')"), "ai.setSpeedMode('legal')", 'plain posted limits keep the legal mode')
+  autopilot.shutdown()
+end)
+
 if failures > 0 then os.exit(1) end
