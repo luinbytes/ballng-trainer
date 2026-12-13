@@ -20,6 +20,7 @@ V.__div = function(a, k) return vec3(a.x / k, a.y / k, a.z / k) end
 function V:length() return math.sqrt(self.x * self.x + self.y * self.y + self.z * self.z) end
 function V:normalized() local l = self:length() + 1e-30 return vec3(self.x / l, self.y / l, self.z / l) end
 function V:dot(a) return self.x * a.x + self.y * a.y + self.z * a.z end
+function V:distance(a) return (self - a):length() end
 function V:cross(a) return vec3(self.y * a.z - self.z * a.y, self.z * a.x - self.x * a.z, self.x * a.y - self.y * a.x) end
 function V:z0() return vec3(self.x, self.y, 0) end
 function V:set(x, y, z) if y == nil then self.x, self.y, self.z = x.x, x.y, x.z else self.x, self.y, self.z = x, y, z end end
@@ -289,6 +290,127 @@ case('while watching, gearbox mode calls post no shifter message and repeats are
   _G.controller = nil
   car.watchTakeover(true)
   car.watchTakeover(false)
+end)
+
+-- A straight road of nodes 0..last with uneven spacing, and graphpath's getRandomPath reduced to it: from
+-- nodeAhead onward until about 300 m past nodeBehind (graphpath.lua:1616), turning back at the dead end.
+local function makeRoad(last)
+  local road = { positions = {}, calls = {} }
+  local x = 0
+  for i = 0, last do
+    road.positions[i] = vec3(x, 0, 0)
+    x = x + ((math.floor(i / 9) % 2 == 0) and 25 or 15)
+  end
+  function road:getRandomPath(nodeAhead, nodeBehind, dirMult)
+    self.calls[#self.calls + 1] = dirMult
+    if nodeAhead == last then return { last, last - 1 } end
+    local path, node = { nodeAhead }, nodeAhead
+    while node < last and self.positions[node]:distance(self.positions[nodeBehind]) <= 300 do
+      node = node + 1
+      path[#path + 1] = node
+    end
+    return path
+  end
+  return road
+end
+
+-- Stand-in for ai.lua random mode around a car at distance `at` on the road: it plans a fresh random path
+-- when the plan plus the rest of the path is under 550 m (ai.lua:5300, getMinPlanLen ai.lua:960), drops the
+-- route on a new map (ai.lua:5185), and its plan reaches 550 m ahead; a plan that reaches the path end
+-- gives the last node speed 0 (ai.lua:3750), so the car brakes there.
+local function makeRandomAi(sim)
+  local currentRoute, mapData
+  return function()
+    if mapData ~= mapmgr.mapData then currentRoute = nil end
+    mapData = mapmgr.mapData
+    local positions = mapData.positions
+    local function rest(route)
+      local plan, path, length = route.plan, route.path, route.plan.planLen
+      for i = plan[plan.planCount].pathidx + 1, #path do length = length + positions[path[i - 1]]:distance(positions[path[i]]) end
+      return length
+    end
+    local isFresh = not currentRoute
+    if isFresh or rest(currentRoute) < 550 then
+      local ahead = 0
+      while positions[ahead].x <= sim.at and ahead < #positions do ahead = ahead + 1 end
+      local path = mapData:getRandomPath(ahead, ahead - 1, 1)
+      -- A short candidate fails targetSpeed >= ego.speed at speed, so it only replaces a route that is
+      -- 90 % done (ai.lua:5333).
+      if isFresh or currentRoute.plan[1].pathidx >= #currentRoute.path * 0.9 then
+        currentRoute = { path = path, plan = {} }
+        sim.replans = sim.replans + 1
+      end
+    end
+    local path, plan = currentRoute.path, currentRoute.plan
+    local first = 1
+    while positions[path[first]].x <= sim.at and path[first + 1] do first = first + 1 end
+    local count, length = 0, 0
+    for i = first, #path do
+      count = count + 1
+      plan[count] = { pathidx = i }
+      length = positions[path[i]].x - sim.at
+      if length >= 550 then break end
+    end
+    plan.planCount, plan.planLen = count, length
+    for i = count + 1, #plan do plan[i] = nil end
+    if not isFresh and plan[count].pathidx == #path then sim.endStops = sim.endStops + 1 end
+  end
+end
+
+local function driveRoam(car, sim, seconds, isWatching, swapEvery)
+  _G.mapmgr = { mapData = sim.road }
+  ai.mode, ai.driveInLaneFlag, ai.updateGFX = 'random', 'on', makeRandomAi(sim)
+  input.lastInputs['local'] = {}
+  car.watchTakeover(isWatching)
+  for frame = 1, seconds * 60 do
+    if swapEvery and frame % (swapEvery * 60) == 0 then
+      _G.mapmgr = { mapData = setmetatable({ positions = sim.road.positions }, { __index = sim.road }) }
+    end
+    ai.updateGFX() -- vehicle main.lua runs the AI before the extensions' updateGFX
+    car.updateGFX(1 / 60)
+    sim.at = sim.at + 68 / 60
+  end
+  ai.updateGFX, _G.mapmgr = nil, nil
+end
+
+case('roam keeps its random path past the planning horizon, so no handoff brakes for a path end', function(car)
+  local stock = { road = makeRoad(400), at = 5, replans = 0, endStops = 0 }
+  driveRoam(car, stock, 20, false)
+  assert(stock.replans > 3 and stock.endStops > 600, 'the stand-in shows the bug without the fix: '
+    .. stock.replans .. ' replans, ' .. stock.endStops .. ' braking frames')
+  local sim = { road = makeRoad(400), at = 5, replans = 0, endStops = 0 }
+  driveRoam(car, sim, 20, true)
+  eq(sim.replans, 1, 'only the first plan, then one continuous path')
+  eq(sim.endStops, 0, 'frames planning a stop at the path end')
+  assert(sim.at > 1300, 'drove on: ' .. sim.at)
+  eq(sim.road.calls[2], 1e4, 'lane keeping passes the same direction weight as ai.lua')
+end)
+
+case('roam path extension survives map swaps and leaves a real dead end to the AI', function(car)
+  local sim = { road = makeRoad(400), at = 5, replans = 0, endStops = 0 }
+  driveRoam(car, sim, 20, true, 3)
+  eq(sim.replans, 1 + 6, 'one fresh plan per new map')
+  eq(sim.endStops, 0, 'frames planning a stop at the path end after a swap')
+  local deadEnd = { road = makeRoad(40), at = 5, replans = 0, endStops = 0 }
+  driveRoam(car, deadEnd, 6, true)
+  assert(deadEnd.endStops > 0, 'the AI still plans its stop at the end of the road')
+end)
+
+case('roam paths are left alone outside a watched random mode', function(car)
+  local sim = { road = makeRoad(400), at = 5, replans = 0, endStops = 0 }
+  _G.mapmgr = { mapData = sim.road }
+  ai.updateGFX = makeRandomAi(sim)
+  ai.mode = 'manual'
+  input.lastInputs['local'] = {}
+  car.watchTakeover(true, true)
+  ai.updateGFX()
+  car.updateGFX(1 / 60)
+  eq(#sim.road.calls, 1, 'only the stand-in planned in manual mode')
+  ai.mode = 'random'
+  car.watchTakeover(false)
+  car.updateGFX(1 / 60)
+  eq(#sim.road.calls, 1, 'not extended without the autopilot watch')
+  ai.updateGFX, _G.mapmgr = nil, nil
 end)
 
 case('trick names and points count spins, flips, rolls, and the multiplier', function(car)

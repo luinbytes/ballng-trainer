@@ -379,14 +379,19 @@ local function checkTakeover()
   notifyReleased("driver")
 end
 
-local function findUpvalue(fn, name)
+local function upvalueIndex(fn, name)
   local index = 1
   while true do
-    local upvalueName, upvalue = debug.getupvalue(fn, index)
+    local upvalueName = debug.getupvalue(fn, index)
     if not upvalueName then return nil end
-    if upvalueName == name then return upvalue end
+    if upvalueName == name then return index end
     index = index + 1
   end
+end
+
+local function findUpvalue(fn, name)
+  local index = upvalueIndex(fn, name)
+  return index and select(2, debug.getupvalue(fn, index))
 end
 
 local function isFinite(number) return number == number and abs(number) ~= math.huge end
@@ -410,6 +415,47 @@ local function repairAiThrottleModel()
   aiThrottleSmoother:reset()
 end
 
+-- Roam (ai.lua random mode) plans a new random path only once less than getMinPlanLen() is left (up to
+-- 550 m, ai.lua:960 and 5300), and getRandomPath stops about 300 m out (graphpath.lua:1616). The plan's
+-- last node then has no next path node and gets speed 0 (ai.lua:3750), so the car brakes for a path end
+-- at every handoff, and short replacements fail the targetSpeed >= ego.speed check (ai.lua:5333). Like
+-- traffic mode does (ai.lua:4869-4878), the current path is extended in place with the same random
+-- generator, so it always reaches past the planning horizon and random mode never replans for length.
+local ROAM_PATH_AHEAD = 850 -- m of path ahead of the car (plan plus the rest of the path)
+local roamUpdateSeen, roamRouteIndex, roamMapIndex
+local function extendRoamPath()
+  local update = ai.updateGFX
+  if update ~= roamUpdateSeen then
+    roamUpdateSeen = update
+    roamRouteIndex = type(update) == "function" and upvalueIndex(update, "currentRoute")
+    roamMapIndex = type(update) == "function" and upvalueIndex(update, "mapData")
+  end
+  if not (roamRouteIndex and roamMapIndex and mapmgr) then return end
+  local _, route = debug.getupvalue(update, roamRouteIndex)
+  local _, mapData = debug.getupvalue(update, roamMapIndex)
+  -- A new map (BeamNG.Earth rebuilds it while driving) drops the route in ai.lua's next frame anyway.
+  if not (route and route.path and route.plan and mapData and mapData == mapmgr.mapData) then return end
+  local path, plan = route.path, route.plan
+  local firstIndex = plan[1] and plan[1].pathidx
+  local lastIndex = plan.planCount and plan[plan.planCount] and plan[plan.planCount].pathidx
+  if not (firstIndex and lastIndex and path[2]) then return end
+  local positions = mapData.positions
+  local ahead = plan.planLen or 0 -- the same measure as ai.lua's replan check (ai.lua:5300)
+  for i = lastIndex + 1, #path do ahead = ahead + positions[path[i - 1]]:distance(positions[path[i]]) end
+  if ahead >= ROAM_PATH_AHEAD then return end
+  local count = #path
+  local part = mapData:getRandomPath(path[count], path[count - 1], ai.driveInLaneFlag == "on" and 1e4 or 1)
+  if not (part and part[1] == path[count]) then return end
+  local isAhead = {}
+  for i = firstIndex, count do isAhead[path[i]] = true end
+  -- Stops before a node already ahead: a dead end turns back, so nothing is added and ai.lua finds its own way out.
+  for i = 2, #part do
+    if isAhead[part[i]] then return end
+    isAhead[part[i]] = true
+    path[#path + 1] = part[i]
+  end
+end
+
 local function updateGFX(dt)
   if isReapplyPending then
     isReapplyPending = false
@@ -418,6 +464,7 @@ local function updateGFX(dt)
   if takeoverBaseline then
     repairAiThrottleModel()
     checkTakeover()
+    if takeoverBaseline and ai.mode == "random" then extendRoamPath() end
   end
   if state.invincible then stopPuncturesAndFire(dt) end
   if state.infiniteFuel then refillStorages() end
