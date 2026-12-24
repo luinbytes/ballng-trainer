@@ -134,3 +134,7 @@ tests/run.sh
 ```
 
 The Lua specs run the menu, the Arc widget layer, the autopilot, the overlays, the grabber, the BeamNG.Earth adapter, and the vehicle extension under plain LuaJIT against a strict ImGui mock (an unknown ImGui call fails the test) and a small fake of the game globals.
+
+<p align="center">
+  <a href="https://luinbytes.dev"><img src=".github/luinbytes-88x31.gif" width="88" height="31" alt="luinbytes.dev"></a>
+</p>
