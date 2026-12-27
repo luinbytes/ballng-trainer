@@ -27,6 +27,12 @@ local function frame(menu, page, dtSim)
   menu.onUpdate(1 / 60, dtSim or 1 / 60)
 end
 
+-- Clicks `label` and draws one frame.
+local function click(menu, label, widget)
+  mock.scriptLabel(widget or 'Button', label, true)
+  frame(menu)
+end
+
 local function selectPage(menu, page)
   frame(menu, page)
   mock.reset()
@@ -45,6 +51,23 @@ local function firstIndex(name, from, pred)
     local c = mock.calls[i]
     if c.name == name and (not pred or pred(c)) then return i end
   end
+end
+
+-- Records a five-point track that ends near its start, so it races as a loop.
+local function recordLoop(menu)
+  click(menu, 'Record track')
+  for _, p in ipairs({ { 0, 0 }, { 20, 0 }, { 20, 20 }, { 0, 20 }, { 5, 3 } }) do
+    game.player.pos = { x = p[1], y = p[2], z = 0 }
+    menu.onUpdate(1 / 60, 1 / 60)
+  end
+  click(menu, 'Stop recording')
+end
+
+local function addPolice(id, x, y)
+  local veh = game.addVehicle(id)
+  veh.partConfig = 'vehicles/fullsize/police.pc'
+  veh.pos = { x = x, y = y, z = 0 }
+  return veh
 end
 
 -- The page header is the text arc.sidebar draws in the fixed part of the content region.
@@ -274,8 +297,7 @@ case('teleport all places others on a ring facing the player', function()
   local menu = openMenu('World')
   for id = 2, 5 do game.addVehicle(id) end
   game.player.pos = { x = 100, y = 50, z = 10 }
-  mock.scriptLabel('Button', 'Teleport all to me', true)
-  frame(menu)
+  click(menu, 'Teleport all to me')
   local placed = 0
   for _, entry in ipairs(game.log) do
     if entry.name == 'safeTeleport' then
@@ -293,8 +315,7 @@ end)
 case('AI chase targets the player on every other vehicle', function()
   local menu = openMenu('World')
   local other = game.addVehicle(2)
-  mock.scriptLabel('Button', 'AI: chase me', true)
-  frame(menu)
+  click(menu, 'AI: chase me')
   eq(other.queued[1], 'ai.setMode("chase") ai.setTargetObjectID(1)', 'queued AI command')
   eq(#game.player.queued, 0, 'player AI untouched')
 end)
@@ -314,35 +335,25 @@ case('Fun page: weather, day cycle, instant time effects, traffic, and car chaos
   local menu = openMenu('Fun')
   frame(menu)
   eq(fieldValue('Traffic cars'), '9', 'traffic count shown')
-  mock.scriptLabel('Button', 'Storm', true)
-  frame(menu)
+  click(menu, 'Storm')
   eq(game.rain, 8000, 'storm rain')
-  mock.scriptLabel('Button', 'Slow motion', true)
-  frame(menu)
+  click(menu, 'Slow motion')
   eq(game.find('setSimSpeedInstant').args[1], 0.1, 'slow motion is instant')
-  mock.scriptLabel('Button', 'Pause or resume', true)
-  frame(menu)
+  click(menu, 'Pause or resume')
   assert(game.find('togglePause'), 'pause toggled')
-  mock.scriptLabel('Button', 'Real-time day', true)
-  frame(menu)
+  click(menu, 'Real-time day')
   eq(game.timeOfDay.dayLength, 86400, 'real-time day length')
-  mock.scriptLabel('Button', '##Time passes', true)
-  frame(menu)
+  click(menu, '##Time passes')
   eq(game.timeOfDay.play, false, 'day cycle stopped')
-  mock.scriptLabel('Button', 'Spawn traffic', true)
-  frame(menu)
+  click(menu, 'Spawn traffic')
   eq(traffic.setup, -1, 'auto traffic amount')
-  mock.scriptLabel('Button', 'Remove traffic', true)
-  frame(menu)
+  click(menu, 'Remove traffic')
   eq(traffic.deleted, true, 'traffic removed')
-  mock.scriptLabel('Button', 'Break panels', true)
-  frame(menu)
+  click(menu, 'Break panels')
   assert(game.find('funstuff.breakAllBreakgroups'), 'panels broken')
-  mock.scriptLabel('Button', 'Flat tires', true)
-  frame(menu)
+  click(menu, 'Flat tires')
   assert(game.find('funstuff.deflateTires'), 'tires deflated')
-  mock.scriptLabel('Button', 'Random paint', true)
-  frame(menu)
+  click(menu, 'Random paint')
   frame(menu)
   eq(fieldValue('Traffic cars'), '9', 'page still draws')
   local text = table.concat(texts(), '|')
@@ -351,11 +362,9 @@ end)
 
 case('time of day hours map to the engine fraction where 0 is noon', function()
   local menu = openMenu('World')
-  mock.scriptLabel('Button', 'Midnight', true)
-  frame(menu)
+  click(menu, 'Midnight')
   near(game.timeOfDay.time, 0.5, 'midnight')
-  mock.scriptLabel('Button', 'Noon', true)
-  frame(menu)
+  click(menu, 'Noon')
   near(game.timeOfDay.time, 0, 'noon')
 end)
 
@@ -373,11 +382,9 @@ case('spawn list filters models and a config click spawns it', function()
   eq(rows('models'), 'ETK 800 Series##etk800', 'filtered model rows')
   eq(rows('configs'), '', 'config rows before model selection')
   mock.reset()
-  mock.scriptLabel('Selectable1', 'ETK 800 Series##etk800', true)
-  frame(menu)
+  click(menu, 'ETK 800 Series##etk800', 'Selectable1')
   eq(rows('configs'), 'D10##d10, D15##d15', 'config rows after model selection')
-  mock.scriptLabel('Selectable1', 'D10##d10', true)
-  frame(menu)
+  click(menu, 'D10##d10', 'Selectable1')
   local spawned = game.find('spawnNewVehicle')
   assert(spawned, 'spawnNewVehicle was not called')
   eq(spawned.args[1], 'etk800', 'spawned model')
@@ -386,8 +393,7 @@ end)
 
 case('Change captures the next key with modifiers and saves only that binding', function()
   local menu = openMenu('Keys')
-  mock.scriptLabel('Button', 'Change###beamnglfun_toggleMenu', true)
-  frame(menu)
+  click(menu, 'Change###beamnglfun_toggleMenu')
   mock.press('Key_F12', { KeyCtrl = true, KeyShift = true })
   frame(menu)
   local saved = game.find('saveBindingsToDisk')
@@ -406,8 +412,7 @@ end)
 
 case('Escape cancels a key capture without saving', function()
   local menu = openMenu('Keys')
-  mock.scriptLabel('Button', 'Change###beamnglfun_flyUp', true)
-  frame(menu)
+  click(menu, 'Change###beamnglfun_flyUp')
   mock.press('Key_Escape')
   frame(menu)
   eq(game.find('saveBindingsToDisk'), nil, 'save call')
@@ -439,8 +444,7 @@ case('a draw error closes the menu, logs once, and keeps scopes balanced', funct
   local menu = openMenu('World')
   local errors = countErrors()
   core_vehicles.removeAllExceptCurrent = nil
-  mock.scriptLabel('Button', 'Delete', true)
-  frame(menu)
+  click(menu, 'Delete')
   balanced()
   eq(errors.n, 1, 'logged errors')
   mock.reset()
@@ -504,8 +508,7 @@ case('Replace current vehicle swaps the car and Random spawns from the filter', 
   mock.scriptLabel('Button', '##Replace current vehicle', true)
   mock.script('InputText', function(_, buffer) ffi.copy(buffer, 'gavril') return true end)
   frame(menu)
-  mock.scriptLabel('Button', 'Random', true)
-  frame(menu)
+  click(menu, 'Random')
   local replaced = game.find('replaceVehicle')
   assert(replaced, 'replaceVehicle was not called')
   eq(replaced.args[1], 'pickup', 'only the filtered model')
@@ -520,8 +523,7 @@ case('the key capture button label changes while capturing and keeps its ID', fu
   end
   frame(menu)
   local idle = captureLabel()
-  mock.scriptLabel('Button', idle, true)
-  frame(menu)
+  click(menu, idle)
   mock.reset()
   frame(menu)
   local active = captureLabel()
@@ -608,24 +610,9 @@ case('follow target keeps its selected vehicle and ImGui ID as the name and dist
   assert(game.player.queued[#game.player.queued]:find("ai.setMode('disabled')", 1, true), 'toggle stops')
 end)
 
-case('drive to camera targets the road node nearest the camera', function()
-  local menu = openMenu('Drive')
-  mock.scriptLabel('Button', 'Drive to camera', true)
-  frame(menu, 'Drive')
-  local cmd = game.player.queued[#game.player.queued]
-  assert(cmd:find("ai.setState({mode = 'manual'}) ai.setTarget(\"n2\")", 1, true), cmd)
-end)
-
 case('a recorded track that ends near its start races as a loop with laps', function()
   local menu = openMenu('Drive')
-  mock.scriptLabel('Button', 'Record track', true)
-  frame(menu, 'Drive')
-  for _, p in ipairs({ { 0, 0 }, { 20, 0 }, { 20, 20 }, { 0, 20 }, { 5, 3 } }) do
-    game.player.pos = { x = p[1], y = p[2], z = 0 }
-    menu.onUpdate(1 / 60, 1 / 60)
-  end
-  mock.scriptLabel('Button', 'Stop recording', true)
-  frame(menu, 'Drive')
+  recordLoop(menu)
   mock.scriptLabel('Button', 'Race track', true)
   frame(menu, 'Drive')
   local cmd = game.player.queued[#game.player.queued]
@@ -683,20 +670,18 @@ case('every Drive page control calls its handler', function()
   local other = game.addVehicle(2)
   frame(menu)
   balanced()
-  mock.scriptLabel('Selectable1', 'Gavril D-Series - D10  0 m###target2', true)
-  frame(menu)
+  click(menu, 'Gavril D-Series - D10  0 m###target2', 'Selectable1')
   local buttons = {
     { 'Follow target', 'ai.setMode("follow") ai.setTargetObjectID(2)' },
     { 'Chase target', 'ai.setMode("chase") ai.setTargetObjectID(2)' },
     { 'Drive to target', "ai.setTarget(\"n1\")" },
-    { 'Drive to camera', "ai.setTarget(\"n2\")" },
+    { 'Drive to camera', "ai.setState({mode = 'manual'}) ai.setTarget(\"n2\")" },
     { 'Roam', "ai.setMode('random')" },
     { 'Traffic', "ai.setMode('traffic')" },
     { 'Drive every road', 'ai.spanMap(0)' },
   }
   for _, b in ipairs(buttons) do
-    mock.scriptLabel('Button', b[1], true)
-    frame(menu)
+    click(menu, b[1])
     has(lastQueued(game.player), b[2])
     has(lastQueued(game.player), 'watchTakeover(true)')
   end
@@ -710,8 +695,7 @@ case('every Drive page control calls its handler', function()
   mock.script('IsItemDeactivatedAfterEdit', true) -- Aggression
   frame(menu)
   has(lastQueued(game.player), 'ai.setAggression(0.800000)')
-  mock.scriptLabel('Button', '##Follow posted limits', true)
-  frame(menu)
+  click(menu, '##Follow posted limits')
   has(lastQueued(game.player), "ai.setSpeedMode('off')")
   mock.scriptLabel('SliderFloat', '##Speed cap (km/h, 0 = none)', mock.setTo(72))
   frame(menu)
@@ -719,30 +703,23 @@ case('every Drive page control calls its handler', function()
   mock.script('IsItemDeactivatedAfterEdit', true)  -- Speed cap
   frame(menu)
   has(lastQueued(game.player), "ai.setSpeedMode('limit') ai.setSpeed(20.000000)")
-  mock.scriptLabel('Button', '##Drive in lane', true)
-  frame(menu)
+  click(menu, '##Drive in lane')
   has(lastQueued(game.player), 'ai.driveInLane("off")')
-  mock.scriptLabel('Button', '##Avoid cars', true)
-  frame(menu)
+  click(menu, '##Avoid cars')
   has(lastQueued(game.player), 'ai.setAvoidCars("off")')
 
-  mock.scriptLabel('Button', 'Stop', true)
-  frame(menu)
+  click(menu, 'Stop')
   has(lastQueued(game.player), "ai.setMode('disabled')")
-  mock.scriptLabel('Button', 'Drive to map route end', true)
-  frame(menu)
+  click(menu, 'Drive to map route end')
   mock.reset()
   frame(menu)
   has(table.concat(texts(), '|'), 'Set a destination on the big map first.')
 
-  mock.scriptLabel('Button', 'Record track', true)
-  frame(menu)
+  click(menu, 'Record track')
   for x = 0, 40, 10 do game.player.pos = { x = x, y = 0, z = 0 } menu.onUpdate(1 / 60, 1 / 60) end
-  mock.scriptLabel('Button', 'Stop recording', true)
-  frame(menu)
+  click(menu, 'Stop recording')
   mock.scriptLabel('SliderFloat', '##Laps (loops only)', mock.setTo(5))
-  mock.scriptLabel('Button', 'Others race it', true)
-  frame(menu)
+  click(menu, 'Others race it')
   local literal = lastQueued(other):match('^ai%.driveUsingPath%((.*)%)$')
   assert(literal, 'others race it: ' .. lastQueued(other))
   eq(loadstring('return ' .. literal)().noOfLaps, 1, 'open track races once')
@@ -751,45 +728,23 @@ end)
 
 case('laps slider sets the lap count of a loop', function()
   local menu = openMenu('Drive')
-  mock.scriptLabel('Button', 'Record track', true)
-  frame(menu)
-  for _, p in ipairs({ { 0, 0 }, { 20, 0 }, { 20, 20 }, { 0, 20 }, { 5, 3 } }) do
-    game.player.pos = { x = p[1], y = p[2], z = 0 }
-    menu.onUpdate(1 / 60, 1 / 60)
-  end
-  mock.scriptLabel('Button', 'Stop recording', true)
-  frame(menu)
+  recordLoop(menu)
   mock.scriptLabel('SliderFloat', '##Laps (loops only)', mock.setTo(5))
   frame(menu)
-  mock.scriptLabel('Button', 'Race track', true)
-  frame(menu)
+  click(menu, 'Race track')
   local literal = lastQueued(game.player):match('^ai%.driveUsingPath%((.-)%) extensions')
   eq(loadstring('return ' .. literal)().noOfLaps, 5, 'laps')
-end)
-
-case('laps slider stores whole laps: 2.6 races 3 laps', function()
-  local menu = openMenu('Drive')
-  mock.scriptLabel('Button', 'Record track', true)
-  frame(menu)
-  for _, p in ipairs({ { 0, 0 }, { 20, 0 }, { 20, 20 }, { 0, 20 }, { 5, 3 } }) do
-    game.player.pos = { x = p[1], y = p[2], z = 0 }
-    menu.onUpdate(1 / 60, 1 / 60)
-  end
-  mock.scriptLabel('Button', 'Stop recording', true)
-  frame(menu)
   mock.scriptLabel('SliderFloat', '##Laps (loops only)', mock.setTo(2.6))
   frame(menu)
-  mock.scriptLabel('Button', 'Race track', true)
-  frame(menu)
-  local literal = lastQueued(game.player):match('^ai%.driveUsingPath%((.-)%) extensions')
-  eq(loadstring('return ' .. literal)().noOfLaps, 3, 'laps')
+  click(menu, 'Race track')
+  literal = lastQueued(game.player):match('^ai%.driveUsingPath%((.-)%) extensions')
+  eq(loadstring('return ' .. literal)().noOfLaps, 3, 'whole laps')
 end)
 
 case('speed limit slider stores whole km/h: 0.6 applies a 1 km/h limit', function()
   local menu = openMenu('Drive')
   mock.scriptLabel('Button', 'Roam', true)
-  mock.scriptLabel('Button', '##Follow posted limits', true)
-  frame(menu)
+  click(menu, '##Follow posted limits')
   mock.scriptLabel('SliderFloat', '##Speed cap (km/h, 0 = none)', mock.setTo(0.6))
   mock.script('IsItemDeactivatedAfterEdit', false) -- Aggression
   mock.script('IsItemDeactivatedAfterEdit', true)  -- Speed cap
@@ -800,14 +755,12 @@ end)
 case('new Car controls: Trick points toggles scoring and Reset score clears it', function()
   local menu = openMenu('Car')
   menu.onTrick('Flip', 300, true, true)
-  mock.scriptLabel('Button', 'Reset score', true)
-  frame(menu)
+  click(menu, 'Reset score')
   mock.reset()
   frame(menu)
   eq(fieldValue('Score'), '0   best jump 0', 'score reset')
   eq(fieldValue('Last'), '-', 'last trick reset')
-  mock.scriptLabel('Button', '##Trick points', true)
-  frame(menu)
+  click(menu, '##Trick points')
   eq(lastPushedState(game.player).tricks, false, 'tricks off')
   mock.reset()
   frame(menu)
@@ -818,8 +771,7 @@ case('new World controls: AI follow, ESP toggle, lines, and range', function()
   local menu = openMenu('World')
   local other = game.addVehicle(2)
   other.pos = { x = 60, y = 0, z = 0 } -- beyond the 50 m minimum range
-  mock.scriptLabel('Button', 'AI: follow me', true)
-  frame(menu)
+  click(menu, 'AI: follow me')
   eq(other.queued[1], 'ai.setMode("follow") ai.setTargetObjectID(1)', 'follow command')
   local function edges()
     local n = 0
@@ -869,11 +821,9 @@ case('Drive there routes through the stops to the typed coordinates with the men
   local fake = installFakeEarth()
   local menu = openMenu('GPS')
   typeCoordinates('60.2, 24.9')
-  mock.scriptLabel('Button', 'Add stop', true)
-  frame(menu)
+  click(menu, 'Add stop')
   typeCoordinates('61.5, 23.8')
-  mock.scriptLabel('Button', 'Drive there', true)
-  frame(menu)
+  click(menu, 'Drive there')
   eq(#fake.route, 2, 'stop and destination')
   eq(fake.route[1].lat, 60.2, 'stop first')
   eq(fake.route[2].lon, 23.8, 'destination last')
@@ -893,8 +843,7 @@ case('the driver taking over, arrival, and BeamNG.Earth ending it all release th
   local fake = installFakeEarth()
   local menu = openMenu('GPS')
   fake.gpsState = { remaining = 5000, eta = 300 }
-  mock.scriptLabel('Button', 'Drive to map GPS', true)
-  frame(menu)
+  click(menu, 'Drive to map GPS')
   eq(fake.isAutodriving, true, 'on')
   menu.onAutopilotReleased(1, 'driver')
   eq(fake.isAutodriving, false, 'driver input turns the autodrive off')
@@ -921,19 +870,16 @@ case('bad coordinates and teleport show their result on the GPS page', function(
   local fake = installFakeEarth()
   local menu = openMenu('GPS')
   typeCoordinates('Helsinki')
-  mock.scriptLabel('Button', 'Drive there', true)
-  frame(menu)
+  click(menu, 'Drive there')
   eq(fake.route, nil, 'no route')
   mock.reset()
   frame(menu)
   has(table.concat(texts(), '|'), 'Coordinates: not a latitude, longitude.')
   typeCoordinates('-33.8688, 151.2093')
-  mock.scriptLabel('Button', 'Teleport there', true)
-  frame(menu)
+  click(menu, 'Teleport there')
   eq(fake.teleport[1], -33.8688, 'teleport lat')
   eq(fake.teleport[2], 151.2093, 'teleport lon')
-  mock.scriptLabel('Button', 'Drive to map GPS', true)
-  frame(menu)
+  click(menu, 'Drive to map GPS')
   mock.reset()
   frame(menu)
   has(table.concat(texts(), '|'), 'No GPS destination.')
@@ -952,19 +898,13 @@ local AVOID_COPS = '##Avoid cops (no speeding near, outrun chases)'
 case('avoid cops keeps the posted limit near police, flees a pursuit, and resumes after it', function()
   local menu = openMenu('Drive')
   game.player.vel = vec3(15, 0, 0)
-  local cop = game.addVehicle(2)
-  cop.partConfig = 'vehicles/fullsize/police.pc'
-  cop.pos = { x = 400, y = 0, z = 0 }
+  local cop = addPolice(2, 400, 0)
   local trafficCop = game.addVehicle(3)
   trafficCop.pos = { x = 500, y = 0, z = 0 }
-  local disguised = game.addVehicle(4)
-  disguised.partConfig = 'vehicles/fullsize/police.pc'
-  disguised.pos = { x = 30, y = 20, z = 0 } -- off the car's line, so no predicted crash slows it
+  local disguised = addPolice(4, 30, 20) -- off the car's line, so no predicted crash slows it
   local pursuit = installTraffic()
-  mock.scriptLabel('Button', 'Roam', true)
-  frame(menu)
-  mock.scriptLabel('Button', AVOID_COPS, true)
-  frame(menu)
+  click(menu, 'Roam')
+  click(menu, AVOID_COPS)
   runFor(menu, 1)
   has(lastQueued(game.player), 'ai.setAggression(0.500000)') -- the settings resent by the toggle, nothing else
   cop.pos = { x = 100, y = 0, z = 0 }
@@ -1007,15 +947,11 @@ case('avoid cops keeps the GPS autodrive running flat out during a pursuit and r
   fake.gpsState = { remaining = 5000, eta = 300 }
   local menu = openMenu('Drive')
   game.player.vel = vec3(15, 0, 0)
-  local cop = game.addVehicle(2)
-  cop.partConfig = 'vehicles/fullsize/police.pc'
-  cop.pos = { x = 60, y = 0, z = 0 }
+  local cop = addPolice(2, 60, 0)
   local pursuit = installTraffic()
-  mock.scriptLabel('Button', AVOID_COPS, true)
-  frame(menu)
+  click(menu, AVOID_COPS)
   selectPage(menu, 'GPS')
-  mock.scriptLabel('Button', 'Drive to map GPS', true)
-  frame(menu)
+  click(menu, 'Drive to map GPS')
   runFor(menu, 0.5)
   eq(game.cameraName, 'chase', 'the chase camera follows the car')
   eq(fake.isAutodriving, true, 'a police car without a pursuit only slows the autodrive')
@@ -1037,21 +973,23 @@ case('avoid cops keeps the GPS autodrive running flat out during a pursuit and r
   has(fake.gps.aiCommand({ 'a' }), "ai.setAggression(0.5")
 end)
 
+-- Starts the GPS autodrive in a level 2 pursuit with a police car across the lane. Returns that car.
+local function chaseOnRoute(menu)
+  local cop = addPolice(2, 0.5, 20) -- across the lane, a little to the right
+  local pursuit = installTraffic()
+  pursuit.mode = 2
+  click(menu, AVOID_COPS)
+  selectPage(menu, 'GPS')
+  click(menu, 'Drive to map GPS')
+  return cop
+end
+
 case('a chased car slowed by a roadblock drives around it on the side with room, then the route resumes', function()
   local errors = countErrors()
   local fake = installFakeEarth()
   fake.gpsState = { remaining = 5000, eta = 300 }
   local menu = openMenu('Drive')
-  local cop = game.addVehicle(2)
-  cop.partConfig = 'vehicles/fullsize/police.pc'
-  cop.pos = { x = 0.5, y = 20, z = 0 } -- across the lane, a little to the right
-  local pursuit = installTraffic()
-  pursuit.mode = 2
-  mock.scriptLabel('Button', AVOID_COPS, true)
-  frame(menu)
-  selectPage(menu, 'GPS')
-  mock.scriptLabel('Button', 'Drive to map GPS', true)
-  frame(menu)
+  local cop = chaseOnRoute(menu)
   runFor(menu, 1.5)
   eq(errors.n, 0, 'no errors: ' .. tostring(errors.last))
   local command = lastQueued(game.player)
@@ -1077,16 +1015,7 @@ case('a static obstacle on the side with more room sends the detour the other wa
   fake.gpsState = { remaining = 5000, eta = 300 }
   game.rayHit = function(origin, dir, dist) if dir.x < -0.1 then return 1 end end -- a wall on the left
   local menu = openMenu('Drive')
-  local cop = game.addVehicle(2)
-  cop.partConfig = 'vehicles/fullsize/police.pc'
-  cop.pos = { x = 0.5, y = 20, z = 0 }
-  local pursuit = installTraffic()
-  pursuit.mode = 2
-  mock.scriptLabel('Button', AVOID_COPS, true)
-  frame(menu)
-  selectPage(menu, 'GPS')
-  mock.scriptLabel('Button', 'Drive to map GPS', true)
-  frame(menu)
+  chaseOnRoute(menu)
   runFor(menu, 1.5)
   local widest = 0
   for x in lastQueued(game.player):gmatch('x=(%-?[%d.]+)') do
@@ -1099,15 +1028,11 @@ end)
 case('a chased car stuck with nothing in front backs up instead of teleporting', function()
   local errors = countErrors()
   local menu = openMenu('Drive')
-  local cop = game.addVehicle(2)
-  cop.partConfig = 'vehicles/fullsize/police.pc'
-  cop.pos = { x = 10, y = -30, z = 0 } -- behind, not in the lane ahead
+  local cop = addPolice(2, 10, -30) -- behind, not in the lane ahead
   local pursuit = installTraffic()
   pursuit.mode = 1
-  mock.scriptLabel('Button', AVOID_COPS, true)
-  frame(menu)
-  mock.scriptLabel('Button', 'Roam', true)
-  frame(menu)
+  click(menu, AVOID_COPS)
+  click(menu, 'Roam')
   runFor(menu, 4.5)
   assert(not lastQueued(game.player):find('startFollowing', 1, true), 'no reverse during the 5 s grace period')
   runFor(menu, 0.5)
@@ -1125,8 +1050,7 @@ end)
 case('a predicted crash slows the car and swerves harder, then the style returns', function()
   local menu = openMenu('Drive')
   game.player.vel = vec3(15, 0, 0)
-  mock.scriptLabel('Button', 'Roam', true)
-  frame(menu)
+  click(menu, 'Roam')
   local stopped = game.addVehicle(2)
   stopped.pos = { x = 30, y = 0, z = 0 }
   menu.onUpdate(0.1, 0.1)
@@ -1146,15 +1070,11 @@ end)
 case('a chased car does not brake for police cars and only eases off for others', function()
   local menu = openMenu('Drive')
   game.player.vel = vec3(20, 0, 0)
-  local cop = game.addVehicle(2)
-  cop.partConfig = 'vehicles/fullsize/police.pc'
-  cop.pos = { x = 30, y = 0, z = 0 }
+  local cop = addPolice(2, 30, 0)
   local pursuit = installTraffic()
   pursuit.mode = 1
-  mock.scriptLabel('Button', AVOID_COPS, true)
-  frame(menu)
-  mock.scriptLabel('Button', 'Roam', true)
-  frame(menu)
+  click(menu, AVOID_COPS)
+  click(menu, 'Roam')
   runFor(menu, 0.5)
   for _, command in ipairs(game.player.queued) do
     assert(not command:find('ai.setSpeed(', 1, true), 'slowed for a police car: ' .. command)
@@ -1168,8 +1088,7 @@ end)
 case('a car ramming from the side is not braked for', function()
   local menu = openMenu('Drive')
   game.player.vel = vec3(15, 0, 0)
-  mock.scriptLabel('Button', 'Roam', true)
-  frame(menu)
+  click(menu, 'Roam')
   local rammer = game.addVehicle(2)
   rammer.pos = { x = 15, y = 30, z = 0 }
   rammer.vel = vec3(0, -20, 0)
@@ -1183,11 +1102,9 @@ case('overtaking and crash anticipation can be turned off on the GPS page', func
   local menu = openMenu('GPS')
   game.player.vel = vec3(15, 0, 0)
   mock.scriptLabel('Button', '##Overtake slow cars (routes only)', true)
-  mock.scriptLabel('Button', '##Anticipate crashes (slow down, swerve harder)', true)
-  frame(menu)
+  click(menu, '##Anticipate crashes (slow down, swerve harder)')
   selectPage(menu, 'Drive')
-  mock.scriptLabel('Button', 'Roam', true)
-  frame(menu)
+  click(menu, 'Roam')
   has(game.player.queued[1], 'ai.setRacing(false)')
   local stopped = game.addVehicle(2)
   stopped.pos = { x = 30, y = 0, z = 0 }
@@ -1198,8 +1115,7 @@ end)
 
 case('a car stuck before it has driven 50 m only gets its AI restarted, never rewound', function()
   local menu = openMenu('Drive')
-  mock.scriptLabel('Button', 'Roam', true)
-  frame(menu)
+  click(menu, 'Roam')
   runFor(menu, 12)
   assert(not lastQueued(game.player):find('recovery', 1, true), 'no rewind to before a teleport')
   mock.reset()
@@ -1212,8 +1128,7 @@ end)
 
 case('a stuck car tries two driven escapes before rewinding, then teleports if stuck again and resumes', function()
   local menu = openMenu('Drive')
-  mock.scriptLabel('Button', 'Roam', true)
-  frame(menu)
+  click(menu, 'Roam')
   game.player.vel = vec3(15, 0, 0)
   runFor(menu, 4)
   game.player.vel = vec3(0, 0, 0)
@@ -1249,8 +1164,7 @@ end)
 case('a car held off the road tries two driven escapes before rewinding', function()
   local menu = openMenu('Drive')
   map.findClosestRoad = function(pos) return 'n1', 'n2', math.abs(pos.y) end
-  mock.scriptLabel('Button', 'Roam', true)
-  frame(menu)
+  click(menu, 'Roam')
   game.player.vel = vec3(15, 0, 0)
   runFor(menu, 4)
   game.player.pos = vec3(60, 12, 0)
@@ -1268,20 +1182,17 @@ end)
 
 case('paused physics never counts as stuck', function()
   local menu = openMenu('Drive')
-  mock.scriptLabel('Button', 'Roam', true)
-  frame(menu)
+  click(menu, 'Roam')
   for _ = 1, 60 do menu.onUpdate(0.5, 0) end
   assert(not lastQueued(game.player):find('recovery', 1, true), lastQueued(game.player))
 end)
 
 case('Car actions: Jump hops the car and Flip upright stands it up without a repair', function()
   local menu = openMenu('Car')
-  mock.scriptLabel('Button', 'Jump', true)
-  frame(menu)
+  click(menu, 'Jump')
   local jump = game.find('applyClusterVelocityScaleAdd')
   eq(jump.args[1], 1, 'player') eq(jump.args[3], 1, 'keeps velocity') eq(jump.args[6], 7, 'straight up')
-  mock.scriptLabel('Button', 'Flip upright', true)
-  frame(menu)
+  click(menu, 'Flip upright')
   local flip = game.find('safeTeleport')
   eq(flip.args[3].up.z, 1, 'upright') eq(flip.args[8], false, 'no repair')
   table.clear(game.log)
@@ -1296,17 +1207,14 @@ case('World page: police chase buttons and the overlay toggles', function()
     setPursuitMode = function(mode, id) pursuit = { mode, id } end,
     evadeVehicle = function(id) pursuit = { 0, id } end,
   }
-  mock.scriptLabel('Button', 'Start a police chase', true)
-  frame(menu)
+  click(menu, 'Start a police chase')
   eq(pursuit[1], 1, 'chase level 1') eq(pursuit[2], 1, 'on the player')
-  mock.scriptLabel('Button', 'Lose the police', true)
-  frame(menu)
+  click(menu, 'Lose the police')
   eq(pursuit[1], 0, 'evaded')
   _G.map.getMap = function()
     return { nodes = { n1 = { pos = vec3(0, 0, 0), links = { n2 = { speedLimit = 50 / 3.6 } } }, n2 = { pos = vec3(500, 0, 0), links = {} } } }
   end
-  mock.scriptLabel('Button', '##Speed limit sign', true)
-  frame(menu)
+  click(menu, '##Speed limit sign')
   mock.reset()
   frame(menu)
   local signs = 0
@@ -1314,8 +1222,7 @@ case('World page: police chase buttons and the overlay toggles', function()
   eq(signs, 1, 'sign drawn')
   local behind = game.addVehicle(2)
   behind.pos = vec3(450, -100, 0)
-  mock.scriptLabel('Button', '##Arrows to off-screen cars', true)
-  frame(menu)
+  click(menu, '##Arrows to off-screen cars')
   mock.reset()
   frame(menu)
   eq(mock.counts.ImDrawList_AddTriangleFilled, 1, 'arrow to the car behind the camera')
@@ -1324,9 +1231,7 @@ end)
 
 case('ESP marks police cars in red with a POLICE label', function()
   local menu = openMenu()
-  local cop = game.addVehicle(2)
-  cop.partConfig = 'vehicles/fullsize/police.pc'
-  cop.pos = { x = 30, y = 0, z = 0 }
+  local cop = addPolice(2, 30, 0)
   menu.toggleEsp()
   menu.onUpdate(1 / 60, 1 / 60)
   local line, label = game.find('drawLine'), game.find('drawText')
@@ -1350,8 +1255,7 @@ case('the sidebar collapses to icons, keeps the state across close and open, and
   frame(menu)
   eq(sidebarWidth(), 200, 'expanded width')
   eq(sidebarLabels(), 'Car, Drive, GPS, World, Fun, Spawn, Keys', 'labels')
-  mock.scriptLabel('Selectable1', '##arc_sidebar_toggle', true)
-  frame(menu)
+  click(menu, '##arc_sidebar_toggle', 'Selectable1')
   mock.reset()
   frame(menu)
   eq(sidebarWidth(), 44, 'collapsed width')
@@ -1364,8 +1268,7 @@ case('the sidebar collapses to icons, keeps the state across close and open, and
   mock.reset()
   frame(menu)
   eq(sidebarWidth(), 44, 'still collapsed after reopening')
-  mock.scriptLabel('Selectable1', '##arc_sidebar_toggle', true)
-  frame(menu)
+  click(menu, '##arc_sidebar_toggle', 'Selectable1')
   mock.reset()
   frame(menu)
   eq(sidebarWidth(), 200, 'expanded again')
@@ -1373,8 +1276,7 @@ end)
 
 case('page switching works with the sidebar collapsed', function()
   local menu = openMenu()
-  mock.scriptLabel('Selectable1', '##arc_sidebar_toggle', true)
-  frame(menu)
+  click(menu, '##arc_sidebar_toggle', 'Selectable1')
   for _, page in ipairs(PAGES) do
     selectPage(menu, page)
     frame(menu)
@@ -1448,8 +1350,7 @@ case('window size: the minimum is narrower collapsed and every size respects a s
   local menu = openMenu()
   frame(menu)
   local expanded = sizes()
-  mock.scriptLabel('Selectable1', '##arc_sidebar_toggle', true)
-  frame(menu)
+  click(menu, '##arc_sidebar_toggle', 'Selectable1')
   mock.reset()
   frame(menu)
   local collapsed, default = sizes()
