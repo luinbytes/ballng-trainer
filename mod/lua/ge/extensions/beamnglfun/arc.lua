@@ -88,7 +88,6 @@ arc.theme = {
     overlayActive = rgb(46, 34, 40),
     text = rgb(232, 232, 236),
     muted = rgb(138, 138, 148),
-    success = rgb(109, 157, 127),
     warning = rgb(198, 157, 94),
     danger = rgb(201, 105, 122),
     clear = { 0, 0, 0, 0 },
@@ -187,14 +186,6 @@ function arc.pushStyle()
   local colors, vars = styleLists()
   for _, e in ipairs(colors) do pushColor(e[1], e[2]) end
   for _, e in ipairs(vars) do pushVar(e[1], e[2]) end
-end
-
-function arc.popStyle()
-  local colors, vars = styleLists()
-  im.PopStyleVar(#vars)
-  for _ = 1, #vars do closed() end
-  im.PopStyleColor(#colors)
-  for _ = 1, #colors do closed() end
 end
 
 local function shown(label)

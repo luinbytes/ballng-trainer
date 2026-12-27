@@ -59,11 +59,8 @@ local function expectUnwind(bodyFn)
 end
 
 case('push/pop style balance', function()
-  arc.pushStyle()
+  window(function() end)
   assert(mock.counts.PushStyleColor2 > 0 and (mock.counts.PushStyleVar1 + mock.counts.PushStyleVar2) > 0)
-  arc.popStyle()
-  eq(mock.counts.PopStyleColor, mock.counts.PushStyleColor2, 'colors')
-  eq(mock.counts.PopStyleVar, mock.counts.PushStyleVar1 + mock.counts.PushStyleVar2, 'vars')
   balanced()
 end)
 

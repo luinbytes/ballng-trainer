@@ -62,8 +62,6 @@ local PROGRESS = {window = 15, chasedWindow = 6, minDistance = 10, offRoadDistan
 local HAZARD = {interval = 0.1, horizon = 3, clearSeconds = 1, awareness = 1.2, minSpeed = 3, minShare = 0.3, maxShare = 0.8,
   chasedShares = {0.6, 0.9}}
 
-autopilot.COP_NEAR_DISTANCE = COP_AVOIDANCE.nearDistance
-
 -- The Drive page edits these and then calls applySettings().
 -- speedLimitKmh: a cap, 0 for none. limitPercent: the speed as a percentage of the posted limits (100 to
 -- 300). The AI's limit speed mode is a ceiling, so it still brakes for corners at any percentage.
