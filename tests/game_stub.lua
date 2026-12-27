@@ -20,12 +20,17 @@ end
 vec3mt.__add = function(a, b) return vec3(a.x + b.x, a.y + b.y, a.z + b.z) end
 vec3mt.__sub = function(a, b) return vec3(a.x - b.x, a.y - b.y, a.z - b.z) end
 vec3mt.__mul = function(a, k) return vec3(a.x * k, a.y * k, a.z * k) end
+vec3mt.__div = function(a, k) return vec3(a.x / k, a.y / k, a.z / k) end
 vec3mt.__unm = function(a) return vec3(-a.x, -a.y, -a.z) end
 function vec3mt:length() return math.sqrt(self.x * self.x + self.y * self.y + self.z * self.z) end
 function vec3mt:cross(b) return vec3(self.y * b.z - self.z * b.y, self.z * b.x - self.x * b.z, self.x * b.y - self.y * b.x) end
-function vec3mt:normalized() local l = self:length() return vec3(self.x / l, self.y / l, self.z / l) end
+function vec3mt:normalized() local l = self:length() + 1e-30 return vec3(self.x / l, self.y / l, self.z / l) end
 function vec3mt:dot(b) return self.x * b.x + self.y * b.y + self.z * b.z end
 function vec3mt:distance(b) return (self - vec3(b)):length() end
+function vec3mt:z0() return vec3(self.x, self.y, 0) end
+function vec3mt:set(x, y, z) if y == nil then self.x, self.y, self.z = x.x, x.y, x.z else self.x, self.y, self.z = x, y, z end end
+function vec3mt:setScaled(k) self.x, self.y, self.z = self.x * k, self.y * k, self.z * k end
+game.vec3 = vec3
 
 local function record(name, ...) game.log[#game.log + 1] = { name = name, args = { ... } } end
 
