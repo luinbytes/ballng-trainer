@@ -77,7 +77,7 @@ autopilot.settings = {
 }
 
 local active               -- {label, vehicleId, build, kind, destination} while the AI drives
-local last                 -- {label, build, kind} for resuming
+local last                 -- {label, build, kind, destination} for resuming
 local status = ""
 local fleeing              -- {id, distance, isRunning} of the nearest police car during a pursuit
 local copNearDistance      -- m to the nearest police car while it keeps the AI at the limit, else nil
@@ -132,7 +132,10 @@ end
 -- the posted limit near police.
 local function drivingCommand()
   if fleeing then return RUN_COMMAND end
-  return autopilot.settingsCommand(active.kind == "traffic") .. (copNearDistance and (" " .. NEAR_POLICE_COMMAND) or "")
+  local isTraffic = active.kind == "traffic"
+  -- The settings leave traffic's speed mode alone, so undo the limit a predicted conflict set.
+  return autopilot.settingsCommand(isTraffic) .. (isTraffic and " ai.setSpeedMode('legal')" or "")
+    .. (copNearDistance and (" " .. NEAR_POLICE_COMMAND) or "")
 end
 
 local function limitCommand(speed)
@@ -166,16 +169,16 @@ local function disableVehicle(veh)
   end
 end
 
--- build(veh) returns the vehicle Lua that starts the AI and, when it drives to a road node, that node;
--- or nil and a reason. kind: "earth" when BeamNG.Earth's autodrive feeds the AI (build turned it on),
+-- build(veh, destination) returns the vehicle Lua that starts the AI and, when it drives to a road node,
+-- that node; or nil and a reason. destination: the node to keep driving to when resuming, else nil. kind: "earth" when BeamNG.Earth's autodrive feeds the AI (build turned it on),
 -- "traffic" for traffic mode, or nil.
-function autopilot.engage(label, build, kind)
+function autopilot.engage(label, build, kind, destination)
   local veh = getPlayerVehicle(0)
   if not veh then
     status = "No vehicle."
     return
   end
-  local command, reason, destination = build(veh)
+  local command, reason, node = build(veh, destination)
   if not command then
     status = reason
     return
@@ -185,8 +188,8 @@ function autopilot.engage(label, build, kind)
   if active and active.kind == "earth" and kind ~= "earth" then earth.setAutodrive(false) end
   if kind == "earth" then earth.overridePaths(earthPathSuffix) end
   veh:queueLuaCommand(command .. watchCommand(kind))
-  active = {label = label, vehicleId = vehicleId, build = build, kind = kind, destination = destination}
-  last = {label = label, build = build, kind = kind}
+  active = {label = label, vehicleId = vehicleId, build = build, kind = kind, destination = node}
+  last = {label = label, build = build, kind = kind, destination = node}
   status, fleeing, copNearDistance, clearTime, sentSpeed, stuckTime, recovery = "", nil, nil, 0, nil, 0, nil
   drivenSinceEngage, hazardCommand, hazardId, hazardClearTime = 0, nil, nil, 0
   resetProgress()
@@ -215,7 +218,7 @@ function autopilot.toggle()
   if active then
     autopilot.stop()
   elseif last then
-    autopilot.engage(last.label, last.build, last.kind)
+    autopilot.engage(last.label, last.build, last.kind, last.destination)
   end
 end
 
@@ -306,7 +309,7 @@ end
 -- teleport (which resets it) puts history the rewind must not replay behind the car.
 local function resume()
   local driven = drivenSinceEngage
-  autopilot.engage(active.label, active.build, active.kind)
+  autopilot.engage(active.label, active.build, active.kind, active.destination)
   drivenSinceEngage = driven
 end
 
