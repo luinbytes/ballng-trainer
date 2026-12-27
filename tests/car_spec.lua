@@ -9,22 +9,7 @@ local failures = 0
 local function eq(a, b, msg) if a ~= b then error((msg or 'eq') .. ': expected ' .. tostring(b) .. ', got ' .. tostring(a), 2) end end
 local function near(a, b, msg) if math.abs(a - b) > 1e-6 then error((msg or 'near') .. ': expected ' .. b .. ', got ' .. a, 2) end end
 
--- Subset of the game's LuaVec3 (lua/common/mathlib.lua) that car.lua uses.
-local V = {}
-V.__index = V
-local function vec3(x, y, z) return setmetatable({ x = x or 0, y = y or 0, z = z or 0 }, V) end
-V.__add = function(a, b) return vec3(a.x + b.x, a.y + b.y, a.z + b.z) end
-V.__sub = function(a, b) return vec3(a.x - b.x, a.y - b.y, a.z - b.z) end
-V.__mul = function(a, k) return vec3(a.x * k, a.y * k, a.z * k) end
-V.__div = function(a, k) return vec3(a.x / k, a.y / k, a.z / k) end
-function V:length() return math.sqrt(self.x * self.x + self.y * self.y + self.z * self.z) end
-function V:normalized() local l = self:length() + 1e-30 return vec3(self.x / l, self.y / l, self.z / l) end
-function V:dot(a) return self.x * a.x + self.y * a.y + self.z * a.z end
-function V:distance(a) return (self - a):length() end
-function V:cross(a) return vec3(self.y * a.z - self.z * a.y, self.z * a.x - self.x * a.z, self.x * a.y - self.y * a.x) end
-function V:z0() return vec3(self.x, self.y, 0) end
-function V:set(x, y, z) if y == nil then self.x, self.y, self.z = x.x, x.y, x.z else self.x, self.y, self.z = x, y, z end end
-function V:setScaled(k) self.x, self.y, self.z = self.x * k, self.y * k, self.z * k end
+local vec3 = require('tests.game_stub').vec3
 
 local world
 

@@ -111,7 +111,8 @@ case('only a successful change of car stops the previous AI and its takeover wat
   has(lastQueued(), 'watchTakeover(true)')
 end)
 
-case('an autodrive started on the BeamNG.Earth map is adopted and its paths get the menu settings', function(autopilot)
+-- Fake BeamNG.Earth with an idle autodrive. Returns its gps module.
+local function installFakeEarth()
   local isAutodriving = false
   _G.beamngEarth_api = { version = function() return 1 end, has = function() return true end,
     inWorld = function() return true end, gps = function() return { remaining = 1 } end }
@@ -120,10 +121,15 @@ case('an autodrive started on the BeamNG.Earth map is adopted and its paths get 
   function gps.autodrive() return isAutodriving end
   function gps.aiCommand(ids) return 'drive(' .. table.concat(ids or {}, ',') .. ')' end
   package.loaded['beamngEarth/gps'] = gps
+  return gps
+end
+
+case('an autodrive started on the BeamNG.Earth map is adopted and its paths get the menu settings', function(autopilot)
+  local gps = installFakeEarth()
   game.player.vel = vec3(20, 0, 0)
   runFor(autopilot, 0.5)
   eq(autopilot.state(), nil, 'idle while Earth is off')
-  isAutodriving = true
+  gps.setAutodrive(true)
   runFor(autopilot, 0.5)
   eq(autopilot.state(), 'GPS autodrive', 'adopted')
   has(lastQueued(), 'watchTakeover(true, true)')
@@ -131,19 +137,12 @@ case('an autodrive started on the BeamNG.Earth map is adopted and its paths get 
   autopilot.settings.takeOverEarth = false
   autopilot.shutdown()
   eq(gps.aiCommand({ 'a' }), 'drive(a)', 'shutdown restores the path command')
-  eq(isAutodriving, false, 'and stops the autodrive')
+  eq(gps.autodrive(), false, 'and stops the autodrive')
 end)
 
 case('each new BeamNG.Earth path part keeps the speed controller speed instead of the plain posted limit', function(autopilot)
   installRoad(80 / 3.6)
-  local isAutodriving = false
-  _G.beamngEarth_api = { version = function() return 1 end, has = function() return true end,
-    inWorld = function() return true end, gps = function() return { remaining = 1 } end }
-  local gps = {}
-  function gps.setAutodrive(isOn) isAutodriving = isOn end
-  function gps.autodrive() return isAutodriving end
-  function gps.aiCommand(ids) return 'drive(' .. table.concat(ids or {}, ',') .. ')' end
-  package.loaded['beamngEarth/gps'] = gps
+  local gps = installFakeEarth()
   game.player.vel = vec3(30, 0, 0)
   autopilot.settings.limitPercent = 150
   autopilot.engage('GPS route', autopilot.buildEarthDrive, 'earth')

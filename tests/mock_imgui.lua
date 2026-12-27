@@ -14,7 +14,6 @@
 --       fall back to the defaults below (false for widgets, true for Begin/BeginChild1).
 --   mock.scriptLabel(fnName, label, result)
 --       Like mock.script, but only for the next call whose first argument equals `label`.
---   mock.flip(label, ptr)   -- ready-made script function: flips ptr[0], returns true (changed)
 --   mock.setTo(v)           -- ready-made script function: sets ptr[0] = v, returns true
 --   mock.region             -- {x, y} that GetContentRegionAvail returns (400 x 300 after reset); set it
 --                           -- to draw at another width.
@@ -238,8 +237,6 @@ function mock.press(keyName, modifiers)
   pressed[key] = true
   io = modifiers or {}
 end
-
-function mock.flip(_, ptr) ptr[0] = not ptr[0] return true end
 
 function mock.setTo(v) return function(_, ptr) ptr[0] = v return true end end
 

@@ -14,3 +14,4 @@ What's new. The first part of each section is for everyone; "Technical notes" is
 - A dead end is asked for one more random part only after the car passes a node or the map changes, not every frame.
 - `autopilot.lua` appends the speed controller's last `limit` command to every BeamNG.Earth path suffix.
 - Synced the shared workflow files from luinbytes/workflow.
+- Removed unused code and repeated tests and test helpers; nothing changes in game.
