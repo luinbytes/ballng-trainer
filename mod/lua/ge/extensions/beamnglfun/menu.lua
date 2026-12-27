@@ -361,11 +361,16 @@ local function findRoadNode(pos)
 end
 
 local function buildDriveTo(getPosition, missingReason)
-  return function()
-    local pos = getPosition()
-    if not pos then return nil, missingReason end
-    local node = findRoadNode(pos)
-    if not node then return nil, "No road near the destination." end
+  return function(_, destination)
+    local node = destination
+    if node then
+      if not map.getMap().nodes[node] then return nil, "The destination is not on this map." end
+    else
+      local pos = getPosition()
+      if not pos then return nil, missingReason end
+      node = findRoadNode(pos)
+      if not node then return nil, "No road near the destination." end
+    end
     return string.format("ai.setState({mode = 'manual'}) ai.setTarget(%q) ", node) .. autopilot.settingsCommand(false), nil, node
   end
 end

@@ -1067,6 +1067,43 @@ case('a predicted crash slows the car and swerves harder, then the style returns
   has(lastQueued(game.player), "ai.setSpeedMode('legal')")
 end)
 
+case('a resumed drive to camera keeps its destination after the camera moved', function()
+  local menu = openMenu('Drive')
+  mock.scriptLabel('Button', 'Drive to camera', true)
+  frame(menu, 'Drive')
+  local function lastCommand() return game.player.queued[#game.player.queued] end
+  _G.core_camera.getPosition = function() return vec3(0, 0, 0) end
+  menu.toggleAutopilot()
+  menu.toggleAutopilot()
+  assert(lastCommand():find('ai.setTarget("n2")', 1, true), 'resumed by hand: ' .. lastCommand())
+  local sent = #game.player.queued
+  for _ = 1, 60 do menu.onUpdate(0.5, 0.5) end
+  assert(#game.player.queued > sent, 'the stuck car restarted the AI')
+  assert(lastCommand():find('ai.setTarget("n2")', 1, true), 'resumed after being stuck: ' .. lastCommand())
+
+  menu.toggleAutopilot()
+  _G.map.getMap = function() return { nodes = { n1 = { pos = vec3(0, 0, 0) } } } end
+  menu.toggleAutopilot()
+  assert(lastCommand():find("ai.setMode('disabled')", 1, true), 'not resumed on another map: ' .. lastCommand())
+  mock.scriptLabel('Button', 'Drive to camera', true)
+  frame(menu)
+  assert(lastCommand():find('ai.setTarget("n1")', 1, true), 'a new press reads the camera again: ' .. lastCommand())
+end)
+
+case('Traffic mode goes back to the posted limit after a predicted crash', function()
+  local menu = openMenu('Drive')
+  game.player.vel = vec3(15, 0, 0)
+  mock.scriptLabel('Button', 'Traffic', true)
+  frame(menu)
+  local stopped = game.addVehicle(2)
+  stopped.pos = { x = 30, y = 0, z = 0 }
+  menu.onUpdate(0.1, 0.1)
+  has(lastQueued(game.player), "ai.setSpeedMode('limit') ai.setSpeed(10.000000)")
+  stopped.pos = { x = 30, y = 40, z = 0 }
+  runFor(menu, 1.5)
+  has(lastQueued(game.player), "ai.setSpeedMode('legal')")
+end)
+
 case('a chased car does not brake for police cars and only eases off for others', function()
   local menu = openMenu('Drive')
   game.player.vel = vec3(20, 0, 0)
