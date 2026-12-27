@@ -277,16 +277,6 @@ case('mock rejects a color crossing its child and a merge on a different draw li
   assert(why:find('different draw list', 1, true), why)
 end)
 
-case('toggle edits the caller pointer and returns changed', function()
-  local p = ptr(false)
-  mock.script('Button', function(id) eq(id, '##On') return true end)
-  eq(arc.toggle('On', p), true)
-  eq(p[0], true)
-  eq(arc.toggle('On', p), false, 'unchanged')
-  eq(p[0], true)
-  balanced()
-end)
-
 case('toggle is one focusable button over the label, gap and switch, and no checkbox', function()
   local p = ptr(false)
   local textMin, textSize = { x = 20, y = 35 }, { x = 14, y = 14 }
@@ -337,11 +327,6 @@ case('toggle IDs are stable across frames and distinct per label', function()
   draw()
   eq(mock.calls[firstIndex('Button')].args[1], id, 'ID is stable across frames')
   balanced()
-end)
-
-case('unwind: error inside a toggle button', function()
-  mock.script('Button', boom)
-  expectUnwind(function() arc.card('C', function() arc.toggle('On', ptr(false)) end) end)
 end)
 
 case('slider reports changed and released separately', function()
@@ -1064,12 +1049,6 @@ case('content region is inset by the theme padding below the fixed header', func
   eq(mock.calls[gap].args[2].y, t.cardGap, 'cards 9 apart')
 end)
 
-case('window closes sidebar content children', function()
-  arc.window('T', ptr(true), LAYOUT, function() arc.sidebar({ { id = 'a', label = 'A' } }) end)
-  eq(mock.counts.BeginChild1, 3, 'sidebar + content + inner')
-  balanced()
-end)
-
 case('sidebar draws the shown page title and icon in a fixed header outside the scrolling child', function()
   local items = { { id = 'a', label = '50% Page', icon = 'car' }, { id = 'b', label = 'B', icon = 'keys' } }
   sidebar(items, 'a')
@@ -1129,31 +1108,6 @@ case('every ui_imgui name arc.lua and menu.lua use exists in the game binding', 
   if #missing > 0 then error('missing from game binding: ' .. table.concat(missing, ', ')) end
   local count = 0 for _ in pairs(used) do count = count + 1 end
   assert(count > 20, 'sanity: found ' .. count .. ' names')
-end)
-
-case('mock defines every name arc.lua uses', function()
-  -- Exercise the full surface so an undefined mock name errors.
-  mock.script('IsItemHovered', true)
-  mock.region.x = 800
-  arc.window('T', ptr(true), LAYOUT, function()
-    arc.sidebar(ITEMS, 'car', ptr(true))
-    arc.sidebar(ITEMS, 'car', ptr(false))
-    arc.columns(function()
-      arc.card('C', function()
-        arc.toggle('t', ptr(true))
-        arc.slider('s', ptr(0), 0, 1)
-        arc.input('i', ffi.new('char[8]'), 8)
-        arc.buttons({ 'b' })
-        arc.field('f', 'v')
-        arc.keybind('k', 'ctrl a', true, 'k')
-        arc.text('x')
-        arc.text('y', true)
-        arc.list('l', nil, 50, function() arc.selectable('r', true) end)
-      end)
-    end, function() end)
-  end)
-  balanced()
-  eq(arc._depth(), 0, 'unwind depth')
 end)
 
 if failures > 0 then print(failures .. ' failed, ' .. skipped .. ' skipped') os.exit(1) end

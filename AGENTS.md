@@ -93,7 +93,7 @@ The user folder is `$BEAMNG_USER_DIR`, default `~/.local/share/BeamNG/BeamNG.dri
 ## Tests
 
 - Every new module gets `tests/<name>_spec.lua`. It sets `package.path` itself, runs from the repo root under plain `luajit` with `tests/mock_imgui.lua` and stubs for game globals, prints one `PASS` line per case, and exits non-zero on failure.
-- Mock interface: `mock.install()`, `mock.reset()`, `mock.counts`, `mock.calls`, `mock.script(fnName, result)`, `mock.scriptLabel(fnName, label, result)`, `mock.flip`, `mock.setTo(v)`, `mock.press(keyName, modifiers)`, `mock.region` (what `GetContentRegionAvail` returns, 400 x 300 after reset), `mock.balanced()` (nested window, child, group, combo, tooltip, ID, channel and text wrap scopes plus counted style color and var stacks; reports the first violation). An `ui_imgui` name the mock does not define raises an error. Add new names to the mock when the menu or `arc` needs them.
+- Mock interface: `mock.install()`, `mock.reset()`, `mock.counts`, `mock.calls`, `mock.script(fnName, result)`, `mock.scriptLabel(fnName, label, result)`, `mock.setTo(v)`, `mock.press(keyName, modifiers)`, `mock.region` (what `GetContentRegionAvail` returns, 400 x 300 after reset), `mock.balanced()` (nested window, child, group, combo, tooltip, ID, channel and text wrap scopes plus counted style color and var stacks; reports the first violation). An `ui_imgui` name the mock does not define raises an error. Add new names to the mock when the menu or `arc` needs them.
 - A case that cannot run prints `SKIP`, never `PASS`.
 - Specs and scripts must never touch the real BeamNG user folder. Use temp directories and `BEAMNG_USER_DIR`.
 

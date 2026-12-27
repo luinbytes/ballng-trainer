@@ -5,7 +5,6 @@
 --   game.addVehicle(id)     -- adds another active vehicle, returns it
 --   game.player             -- the player vehicle; game.switchPlayer(id) changes it
 --   game.log                -- ordered list of { name, args } for every recorded game call
---   game.commands(veh)      -- Lua commands queued on a vehicle, in order
 --   game.find(name)         -- first recorded call with that name, or nil
 
 require('table.clear')
@@ -67,8 +66,6 @@ function game.byId(id)
 end
 
 function game.switchPlayer(id) game.player = game.byId(id) end
-
-function game.commands(veh) return veh.queued end
 
 function game.find(name)
   for _, entry in ipairs(game.log) do if entry.name == name then return entry end end
